@@ -6,7 +6,7 @@ on:
 
 permissions:
   contents: read
-  id-token: write   # required for npm provenance
+  id-token: write   # Trusted Publishing：OIDC 认证，无需长期 NPM_TOKEN
 
 jobs:
   publish:
@@ -16,13 +16,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 20
+          node-version: 22
           registry-url: https://registry.npmjs.org/
+          package-manager-cache: false   # 发布构建禁用缓存（npm 官方 Trusted Publishing 建议）
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Publish to npm
-        run: npm publish --access public --provenance
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Publish to npm (Trusted Publishing / OIDC)
+        # OIDC Trusted Publishing 自动认证并生成 provenance，无需 NPM_TOKEN、无需 --provenance
+        run: npm publish --access public
