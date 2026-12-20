@@ -316,9 +316,16 @@ export abstract class QueryBuilderBase<
   }
 
   nextPage(pageSize?: number): this {
+    const cursor = this._latestCursor;
+    if (!cursor || cursor.length === 0) {
+      throw new DomainClientError(
+        "nextPage() 缺少上一页游标：请先成功执行当前页（toPageAsync）并确认 pageInfo.endCursor 非空；若已无下一页请勿调用 nextPage()。",
+        "INVALID_ARGUMENT",
+      );
+    }
     this._page++;
     if (pageSize) this._pageSize = Math.min(Math.max(1, pageSize), 100);
-    this._afterCursor = this._latestCursor;
+    this._afterCursor = cursor;
     return this;
   }
 
@@ -484,12 +491,17 @@ export abstract class QueryBuilderBase<
   }
 
   protected cacheCursor(result: PagedResponse<TEntity>): void {
-    if (result.pageInfo?.endCursor) {
-      this._cursorCache.set(this._page, result.pageInfo.endCursor);
-      this._latestCursor = result.pageInfo.endCursor;
+    const endCursor = result.pageInfo?.endCursor;
+    if (endCursor && endCursor.length > 0) {
+      this._cursorCache.set(this._page, endCursor);
+      this._latestCursor = endCursor;
       for (const key of this._cursorCache.keys()) {
         if (key > this._page) this._cursorCache.delete(key);
       }
+    } else {
+      // 响应缺/空 endCursor：不缓存，且清除前进游标，令 nextPage() fail-loud。
+      this._cursorCache.delete(this._page);
+      this._latestCursor = undefined;
     }
   }
 
@@ -563,9 +575,8 @@ export abstract class QueryBuilderBase<
     const whereClause = this.buildWhereClause();
     const orderClause = this.buildOrderClause();
     const afterClause = this._afterCursor ? `, after: "${this._afterCursor}"` : "";
-    const pageInfo = this._cursorCache.size > 0 || this._afterCursor
-      ? " pageInfo { endCursor hasNextPage }" : "";
-    return `query { ${this.resolverField}(first: ${this._pageSize}${afterClause}${whereClause}${orderClause}) { totalCount nodes { ${fields} }${pageInfo} } }`;
+    // v4.10.169 (ADR152 G18): 首页起即请求 pageInfo，保证 nextPage() 始终有权威游标。
+    return `query { ${this.resolverField}(first: ${this._pageSize}${afterClause}${whereClause}${orderClause}) { totalCount nodes { ${fields} } pageInfo { endCursor hasNextPage } } }`;
   }
 
   // ── v1.0.7: 仅计数模式编译 ──

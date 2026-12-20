@@ -77,6 +77,34 @@ describe("S1.3 TS client emitter (IR only)", () => {
     expect(ts).toContain("  ids: Array<number>;");
   });
 
+  it("S3 审核 M-2/M-3: list return element nullability + interface rendered in service signatures", async () => {
+    const ir = await extractContractIR({
+      schemaText: `
+        type Query {
+          listA: [String!]!
+          listB: [String]
+          listC: [String!]
+          node: Node
+        }
+        interface Node { id: ID! }
+      `,
+      apiContract: {
+        schemaVersion: 2,
+        domain: "merchant",
+        controllers: [{ name: "DummyController", methods: [] }],
+      },
+      errorCodes: JSON.parse(readFileSync(fixture("error-codes.json"), "utf8")),
+      config: { groupOverrides: { listA: "S", listB: "S", listC: "S", node: "S" } },
+    });
+    const ts = renderTsClient(ir);
+    expect(ts).toContain("listA(args?: Record<string, unknown>): ChainablePromise<string[]>;");
+    expect(ts).toContain("listB(args?: Record<string, unknown>): ChainablePromise<Array<string | null>>;");
+    expect(ts).toContain("listC(args?: Record<string, unknown>): ChainablePromise<string[]>;");
+    expect(ts).toContain("node(args?: Record<string, unknown>): ChainablePromise<Node>;");
+    expect(ts).toContain("export interface Node {");
+    expect(ts).toContain("  id: string;");
+  });
+
   it("is deterministic (no timestamps or environment-dependent output)", async () => {
     const ir = await loadIr();
     const tsA = renderTsClient(ir);

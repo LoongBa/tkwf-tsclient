@@ -302,9 +302,33 @@ describe("QueryBuilder", () => {
     expect(result.totalCount).toBe(50);
     expect(result.items).toHaveLength(2);
     expect(result.pageInfo?.endCursor).toBe("cursor_1");
+    // 首页即请求 pageInfo，保证游标可用
+    expect(qb["compileGraphQL"]()).toContain("pageInfo { endCursor hasNextPage }");
     // 游标已缓存
     expect(qb["_cursorCache"].has(1)).toBe(true);
     expect(qb["_latestCursor"]).toBe("cursor_1");
+  });
+
+  it("T16b: missing/empty pageInfo leaves no cursor and nextPage fails loud", async () => {
+    const transport = createMockTransport();
+    transport.executeRawGraphQL = vi.fn<[string, string?, AbortSignal?], any>().mockResolvedValue({
+      mockEntity: { totalCount: 50, nodes: [{ id: 1 }] },
+    });
+    const qb = createQueryBuilder<MockEntity>("MockEntity", transport);
+    const page = await qb.toPageAsync();
+    expect(page.pageInfo).toBeUndefined();
+    expect(qb["_cursorCache"].has(1)).toBe(false);
+    expect(qb["_latestCursor"]).toBeUndefined();
+    let caught: unknown;
+    try {
+      qb.nextPage();
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({ name: "DomainClientError", code: "INVALID_ARGUMENT" });
+    expect(qb["_page"]).toBe(1);
+    expect(() => createQueryBuilder<MockEntity>("MockEntity", createMockTransport()).nextPage())
+      .toThrow(/nextPage\(\) 缺少上一页游标/);
   });
 
   // ── 注册表 ──
@@ -421,7 +445,7 @@ describe("QueryBuilder", () => {
     const qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
     const query = qb["compileGraphQL"]();
     expect(query).toBe(
-      "query { mockEntity(first: 100) { totalCount nodes { id userName status amount createTime isDeleted } } }",
+      "query { mockEntity(first: 100) { totalCount nodes { id userName status amount createTime isDeleted } pageInfo { endCursor hasNextPage } } }",
     );
   });
 

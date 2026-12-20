@@ -36,6 +36,8 @@ export interface ParsedOperation {
   returnType: string;
   returnIsList: boolean;
   returnIsNonNull: boolean;
+  /** 返回列表元素是否非空（`[T!]` 的 `!`），仅 returnIsList=true 时有效 */
+  returnListElemNonNull: boolean;
   description?: string;
 }
 
@@ -279,7 +281,7 @@ export async function parseGraphQLSchema(schemaText: string): Promise<ParsedSche
           // Query / Mutation → 提取为操作
           const kind = name === "Mutation" ? "mutation" : "query";
           for (const field of objDef.fields ?? []) {
-            const { namedType, isNonNull, isList } = stripWrapper(field.type);
+            const { namedType, isNonNull, isList, listElemNonNull } = stripWrapper(field.type);
             operations.push({
               name: field.name.value,
               kind,
@@ -287,6 +289,7 @@ export async function parseGraphQLSchema(schemaText: string): Promise<ParsedSche
               returnType: namedType,
               returnIsList: isList,
               returnIsNonNull: isNonNull,
+              returnListElemNonNull: listElemNonNull,
               description: getDescription(field),
             });
           }

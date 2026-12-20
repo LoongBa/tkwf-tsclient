@@ -183,5 +183,8 @@ describe("listElemNonNull (S1 审核 MAJOR-2)", () => {
     const fb = fields.find((f) => f.name === "fb")!;
     expect(fa.listElemNonNull).toBe(true);
     expect(fb.listElemNonNull).toBeUndefined();
+    // S3 审核 M-2: 操作返回值同样携带列表元素非空标志
+    expect(a.returnListElemNonNull).toBe(true);
+    expect(b.returnListElemNonNull).toBe(false);
   });
 });

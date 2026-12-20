@@ -465,7 +465,7 @@ export function renderTsClient(ir: ContractIR): string {
         retType = scalarMap[op.returnType];
       }
       const retTypeTs = op.returnIsList && retType !== "unknown"
-        ? `${retType}[]`
+        ? (op.returnListElemNonNull ? `${retType}[]` : `Array<${retType} | null>`)
         : retType;
 
       lines.push(`  ${op.field}(args?: ${argsType}): ChainablePromise<${retTypeTs}>;`);

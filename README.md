@@ -393,12 +393,14 @@ Tkwf.configure("default", {
 });
 ```
 
-`operationKinds` 由消费端生成器产出，两条路径：
+`operationKinds` / `operationSelection` / `operationVariableTypes` 由共享 IR emitter 生成（ADR150）：
 
-- **路径 1（推荐）**：生成器使用 SDK `schema-parser` 的 `buildOperationKinds(parsed)` 纯函数（与 `buildVariableTypesMap` 对称，同源同代）。
-- **路径 2（自研生成器）**：`gen-ts-client.ts` 已从 schema 权威提取 `queryFields`/`mutationFields`（带 `type`）——追加 `export const operationKinds` 从两者合并派生（约 5 行）。
+- 契约源：框架导出的 `.TKWF/{域}/{schema.graphql,api-contract.json,error-codes.json}` + 消费方 `tkwf-codegen.json`；
+- `tkwf-contract extract ... --out .TKWF/{域}/contract.ir.json`（共享抽取器，复合 `contractHash`）；
+- `tkwf-contract emit --ir .TKWF/{域}/contract.ir.json --out src/gql/ts-client.g.ts --doc-out .TKWF/{域}/GraphQL_Api.md [--check]`（IR 渲染，`--check` 逐字节门禁）；
+- `tkwf-contract error-codes --error-codes contracts/error-codes.json --out src/generated/error-codes.ts [--check]`（错误码单源生成，`clientOnly` 不进 `SERVER_CODE_MAP`）。
 
-未升级生成器/未配置 `operationKinds` 的消费端完全不受影响（判定行为与旧版一致，仅新增单次废弃告警信号）。
+消费端 `scripts/gen-ts-client.ts` 应是薄封装；`operationKinds` 等直接从 `ts-client.g.ts` 导入展开，不再手写派生。旧 `src/codegen` 深链与 `graphql-api-doc.ts` 已移除。
 
 **GraphQL 变量类型声明（`variableTypesMap`，V1.0.10）：**
 
@@ -688,9 +690,11 @@ interface Transport {
 
 | 错误码 | HTTP 状态码 | GraphQL 扩展码 | 说明 |
 |--------|-------------|----------------|------|
-| `NETWORK_ERROR` | — | — | 网络故障（可重试） |
-| `AUTH_EXPIRED` | 401 | `AUTH_FAILED` | 会话过期/未授权 |
-| `AUTH_REQUIRED` | — | — | 需要登录（GetUser 无 session） |
+| `NETWORK_ERROR` | — | — | 网络故障（仅 query 默认可重试；clientOnly 不参与服务端码映射） |
+| `AUTH_EXPIRED` | 401 | — | 401 兜底：响应体无可用 `errorCode` 时为会话失效（不再由 AUTH_FAILED 覆写产生） |
+| `AUTH_REQUIRED` | 401 | `AUTH_REQUIRED` | 未登录/会话过期（sessionKey 会话自动清会话+storage 并通知 onAuthRequired） |
+| `AUTH_FAILED` | 401 | `AUTH_FAILED` | 登录失败（onAuthFailed；不清已有会话） |
+| `INVALID_CREDENTIALS` | 401 | `INVALID_CREDENTIALS` | 凭据无效（归 onAuthFailed，不当作会话过期） |
 | `FORBIDDEN` | 403 | `FORBIDDEN` | 权限不足 |
 | `NOT_FOUND` | 404 | `NOT_FOUND` | 资源不存在 |
 | `CONFLICT` | 409 | `CONFLICT` | 数据冲突 |
@@ -758,7 +762,7 @@ QueryString.push({ page: 3, status: "active" });
 
 ## 重试策略
 
-默认对 `NETWORK_ERROR` 和 `SERVER_ERROR` 进行最多 3 次重试：
+默认对 `NETWORK_ERROR` 和 `SERVER_ERROR` 进行最多 3 次重试（**仅 query 默认重试**）：
 
 ```typescript
 const host = DomainHostClient.init("my-app", {
@@ -768,10 +772,15 @@ const host = DomainHostClient.init("my-app", {
     baseDelaySeconds: 2,     // 初始延迟（指数增长）
     maxDelaySeconds: 30,     // 最大延迟
     jitter: true,            // 随机抖动防雪崩
-    retryOn: ["NETWORK_ERROR", "SERVER_ERROR", "RATE_LIMITED"],
+    retryOn: ["NETWORK_ERROR", "SERVER_ERROR"],
+    retryMutations: false,   // mutation 默认不重试；true 且变量带 idempotencyKey/idempotency_key 才重试
   },
 });
 ```
+
+- 429（`RATE_LIMITED`）**永不自动重试**（即使加入 `retryOn` 也不会重试）。
+- 退避等待可被 `AbortSignal` 取消。
+- `DomainClientError` 新增 `translationKey`/`messageArgs`/`traceId`/`httpStatus`/`details`；`TkwfConfig` 支持 `storageKey`（与场景名解耦）、`onAuthRequired`/`onAuthFailed`/`onServiceError`、`tenantId`/`tenantIdProvider`。
 
 ## RPC 缓存（V1.0.9，可选）
 

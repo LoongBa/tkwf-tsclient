@@ -27,6 +27,8 @@ export interface IrOperation {
   returnType: string;
   returnIsList: boolean;
   returnIsNonNull: boolean;
+  /** 返回列表元素是否非空（`[T!]` 的 `!`），仅 returnIsList=true 且非空时写入（S3 审核 M-2） */
+  returnListElemNonNull?: boolean;
   selection?: string;
   variableTypes: Record<string, string>;
   rest?: IrRest;
@@ -554,6 +556,7 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
       returnType: op.returnType,
       returnIsList: op.returnIsList,
       returnIsNonNull: op.returnIsNonNull,
+      ...(op.returnIsList && op.returnListElemNonNull ? { returnListElemNonNull: true } : {}),
       ...(selectionMap.get(op.name) ? { selection: selectionMap.get(op.name) } : {}),
       variableTypes,
       ...(rest ? { rest } : {}),

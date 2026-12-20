@@ -235,7 +235,10 @@ describe("cross-sdk fixture: queryBuilder", () => {
         execute: vi.fn(),
         executeRawGraphQL: (async (query: string) => {
           documents.push(query);
-          return { [resolverField]: pageResponse ?? {} };
+          const response = pageResponse ? { ...pageResponse } : {};
+          // 响应按请求 selection 回填：query 未选 pageInfo 时不得凭空返回 pageInfo。
+          if (pageResponse && !query.includes("pageInfo")) delete response.pageInfo;
+          return { [resolverField]: response };
         }) as Transport["executeRawGraphQL"],
       };
       const builder = createQueryBuilder<FixtureEntity>("FixtureEntity", transport, undefined, resolverField);

@@ -419,7 +419,7 @@
       {
         "name": "default document",
         "steps": [],
-        "expectedDocument": "query { mockEntity(first: 100) { totalCount nodes { id userName status amount createTime isDeleted } } }"
+        "expectedDocument": "query { mockEntity(first: 100) { totalCount nodes { id userName status amount createTime isDeleted } pageInfo { endCursor hasNextPage } } }"
       },
       {
         "name": "full chain where + orderBy + select + page",
@@ -448,7 +448,7 @@
             "size": 20
           }
         ],
-        "expectedDocument": "query { mockEntity(first: 20 where: { status: { eq: \"Active\" } } order: { createTime: DESC }) { totalCount nodes { id userName } } }"
+        "expectedDocument": "query { mockEntity(first: 20 where: { status: { eq: \"Active\" } } order: { createTime: DESC }) { totalCount nodes { id userName } pageInfo { endCursor hasNextPage } } }"
       },
       {
         "name": "multiple where clauses merge with and",
@@ -471,7 +471,7 @@
             "operator": "isFalse"
           }
         ],
-        "expectedDocument": "query { mockEntity(first: 100 where: { and: [{ userName: { contains: \"a\" } }, { amount: { gt: 100 } }, { isDeleted: { eq: false } }] }) { totalCount nodes { id userName status amount createTime isDeleted } } }"
+        "expectedDocument": "query { mockEntity(first: 100 where: { and: [{ userName: { contains: \"a\" } }, { amount: { gt: 100 } }, { isDeleted: { eq: false } }] }) { totalCount nodes { id userName status amount createTime isDeleted } pageInfo { endCursor hasNextPage } } }"
       },
       {
         "name": "order chain + take",
@@ -491,7 +491,7 @@
             "count": 50
           }
         ],
-        "expectedDocument": "query { mockEntity(first: 50 order: { userName: ASC id: DESC }) { totalCount nodes { id userName status amount createTime isDeleted } } }"
+        "expectedDocument": "query { mockEntity(first: 50 order: { userName: ASC id: DESC }) { totalCount nodes { id userName status amount createTime isDeleted } pageInfo { endCursor hasNextPage } } }"
       },
       {
         "name": "count mode keeps where clause",
@@ -515,7 +515,7 @@
             "value": "2024-01-01T00:00:00.000Z"
           }
         ],
-        "expectedDocument": "query { mockEntity(first: 100 where: { createTime: { lte: \"2024-01-01T00:00:00.000Z\" } }) { totalCount nodes { id userName status amount createTime isDeleted } } }"
+        "expectedDocument": "query { mockEntity(first: 100 where: { createTime: { lte: \"2024-01-01T00:00:00.000Z\" } }) { totalCount nodes { id userName status amount createTime isDeleted } pageInfo { endCursor hasNextPage } } }"
       },
       {
         "name": "string isNull filter",
@@ -526,7 +526,7 @@
             "operator": "isNull"
           }
         ],
-        "expectedDocument": "query { mockEntity(first: 100 where: { userName: { eq: null } }) { totalCount nodes { id userName status amount createTime isDeleted } } }"
+        "expectedDocument": "query { mockEntity(first: 100 where: { userName: { eq: null } }) { totalCount nodes { id userName status amount createTime isDeleted } pageInfo { endCursor hasNextPage } } }"
       },
       {
         "name": "page flow caches cursor and nextPage appends after + pageInfo",
@@ -560,7 +560,7 @@
           }
         },
         "expectedDocuments": [
-          "query { mockEntity(first: 100) { totalCount nodes { id userName status amount createTime isDeleted } } }",
+          "query { mockEntity(first: 100) { totalCount nodes { id userName status amount createTime isDeleted } pageInfo { endCursor hasNextPage } } }",
           "query { mockEntity(first: 20, after: \"cursor-1\") { totalCount nodes { id userName status amount createTime isDeleted } pageInfo { endCursor hasNextPage } } }"
         ],
         "expectedFirstPage": {

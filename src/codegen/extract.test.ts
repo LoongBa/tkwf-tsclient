@@ -259,6 +259,33 @@ describe("S1 shared contract extractor (ADR150)", () => {
     expect(login.args.find((a) => a.name === "tags")?.listElemNonNull).toBeUndefined();
   });
 
+  it("S3 审核 M-2: 透传操作返回值 returnListElemNonNull，并保留 interface 类型", async () => {
+    const schema = `
+      type Query {
+        listA: [String!]!
+        listB: [String]
+        listC: [String!]
+        node: Node
+      }
+      interface Node { id: ID! }
+    `;
+    const ir = await extractContractIR({
+      schemaText: schema,
+      apiContract: {
+        schemaVersion: 2,
+        domain: "merchant",
+        controllers: [{ name: "DummyController", methods: [] }],
+      },
+      errorCodes: ERROR_CODES,
+      config: { groupOverrides: { listA: "S", listB: "S", listC: "S", node: "S" } },
+    });
+    const byField = (name: string) => ir.operations.find((o) => o.field === name)!;
+    expect(byField("listA")).toMatchObject({ returnIsList: true, returnListElemNonNull: true });
+    expect(byField("listB").returnListElemNonNull).toBeUndefined();
+    expect(byField("listC")).toMatchObject({ returnIsList: true, returnListElemNonNull: true });
+    expect(ir.types.find((t) => t.name === "Node")?.kind).toBe("interface");
+  });
+
   it("is deterministic and contractHash changes when schema changes", async () => {
     const cfg = { groupOverrides: { ping: "Auth" }, exposureStatus: { risky: "unexposed" as const } };
     const a = await extractContractIR({ schemaText: SCHEMA, apiContract: API_CONTRACT, errorCodes: ERROR_CODES, config: cfg });
