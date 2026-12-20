@@ -1,0 +1,333 @@
+// v4.10.169 (D07D §8.2): cross-SDK shared fixture consumer (TS side).
+// Reads the byte-identical copy of tkwf-dart-client/fixtures/cross-sdk-vectors.json
+// so Dart and TypeScript SDKs execute the very same vectors and expect equal outcomes.
+
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+
+import { DomainClientError, toErrorCode } from "./domain-client-error";
+import { GraphQLTransport, type Transport } from "./transport";
+import {
+  QueryBuilderBase,
+  createQueryBuilder,
+  registerQueryBuilder,
+  resetQueryBuilderRegistry,
+} from "./query-builder";
+import type {
+  PredicateNode,
+  StringFieldOperators,
+  NumberFieldOperators,
+  DateFieldOperators,
+  BooleanFieldOperators,
+  SortNode,
+  PagedResponse as PagedResponseShape,
+} from "./query-builder-types";
+
+interface FixtureEntity {
+  id: number;
+  userName: string;
+  status: string;
+  amount: number;
+  createTime: string;
+  isDeleted: boolean;
+}
+
+interface FixtureEntityFields {
+  id: NumberFieldOperators<FixtureEntityFields>;
+  userName: StringFieldOperators<FixtureEntityFields>;
+  status: StringFieldOperators<FixtureEntityFields>;
+  amount: NumberFieldOperators<FixtureEntityFields>;
+  createTime: DateFieldOperators<FixtureEntityFields>;
+  isDeleted: BooleanFieldOperators<FixtureEntityFields>;
+}
+
+interface FixtureEntityOrderByFields {
+  id: SortNode;
+  userName: SortNode;
+  amount: SortNode;
+  createTime: SortNode;
+  isDeleted: SortNode;
+}
+
+type FixtureEntitySelectFields = Partial<Record<keyof FixtureEntity, true>>;
+
+const fixturePath = fileURLToPath(
+  new URL("../test-fixtures/cross-sdk/cross-sdk-vectors.json", import.meta.url),
+);
+
+const vectors = JSON.parse(readFileSync(fixturePath, "utf8")) as Record<string, any>;
+
+// ── Error mapping vectors ──────────────────────────────────────────────────
+
+describe("cross-sdk fixture: errorMappings", () => {
+  for (const vector of vectors.errorMappings as Array<Record<string, any>>) {
+    it(vector.name as string, () => {
+      expect(
+        toErrorCode(
+          vector.status as number,
+          (vector.graphqlErrors ?? undefined) as unknown[] | undefined,
+          (vector.responseBody ?? undefined) as string | undefined,
+        ),
+      ).toBe(vector.expected);
+    });
+  }
+});
+
+// ── Transport vectors ──────────────────────────────────────────────────────
+
+function errorSnapshot(error: DomainClientError): Record<string, unknown> {
+  const snapshot: Record<string, unknown> = {
+    kind: "error",
+    code: error.code,
+  };
+  if (error.httpStatus !== undefined) snapshot.httpStatus = error.httpStatus;
+  if (error.retryAfterSeconds !== undefined) snapshot.retryAfterSeconds = error.retryAfterSeconds;
+  if (error.translationKey !== undefined) snapshot.translationKey = error.translationKey;
+  if (error.messageArgs !== undefined) snapshot.messageArgs = error.messageArgs;
+  if (error.traceId !== undefined) snapshot.traceId = error.traceId;
+  return snapshot;
+}
+
+describe("cross-sdk fixture: transport", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  for (const vector of vectors.transport as Array<Record<string, any>>) {
+    it(vector.name as string, async () => {
+      const operation = vector.operation as Record<string, any>;
+      const expectedDocument = vector.expectedDocument as string;
+      const networkError = vector.networkError === true;
+      const response = (vector.response ?? null) as Record<string, any> | null;
+      const requestBodies: Array<Record<string, any>> = [];
+
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, any>;
+        requestBodies.push(body);
+        expect(body.query).toBe(expectedDocument);
+        if (networkError) {
+          throw new TypeError("fetch failed");
+        }
+        const resp = response!;
+        return new Response(String(resp.body), {
+          status: resp.status as number,
+          headers: (resp.headers ?? {}) as Record<string, string>,
+        });
+      });
+
+      const transport = new GraphQLTransport({
+        url: "http://localhost/graphql",
+        retry: {
+          maxAttempts: 1,
+          baseDelaySeconds: 0,
+          maxDelaySeconds: 0,
+          jitter: false,
+          retryOn: ["NETWORK_ERROR", "SERVER_ERROR"],
+        },
+      });
+
+      const variables = (operation.variables ?? undefined) as Record<string, unknown> | undefined;
+      const selection = (operation.selection ?? undefined) as string | undefined;
+      const expected = vector.expected as Record<string, any>;
+
+      let actual: Record<string, unknown>;
+      try {
+        const result = await transport.execute<Record<string, unknown>>({
+          field: operation.field as string,
+          type: operation.kind === "mutation" ? "mutation" : "query",
+          variables,
+          selection,
+        });
+        actual = { kind: "success", data: result };
+      } catch (error) {
+        expect(error).toBeInstanceOf(DomainClientError);
+        actual = errorSnapshot(error as DomainClientError);
+      }
+
+      expect(actual).toEqual(expected);
+      expect(requestBodies).toHaveLength(1);
+      if (variables !== undefined && variables !== null) {
+        expect(requestBodies[0].variables).toEqual(variables);
+      }
+    });
+  }
+});
+
+// ── QueryBuilder vectors ───────────────────────────────────────────────────
+
+class FixtureQueryBuilder extends QueryBuilderBase<
+  FixtureEntity,
+  FixtureEntityFields,
+  FixtureEntityOrderByFields,
+  FixtureEntitySelectFields
+> {
+  constructor(
+    transport: Transport,
+    resolverField: string,
+    defaultFields: string[],
+    sessionKey?: string,
+    bearerToken?: string,
+  ) {
+    super(transport, resolverField, sessionKey, bearerToken);
+    this.fixtureDefaultFields = defaultFields;
+  }
+
+  private readonly fixtureDefaultFields: string[];
+
+  protected override defaultFields(): string[] {
+    return this.fixtureDefaultFields;
+  }
+
+  protected override createFieldsProxy(): FixtureEntityFields {
+    return this.createFieldsProxyFrom<FixtureEntityFields>({
+      id: "Long",
+      userName: "String",
+      status: "String",
+      amount: "Decimal",
+      createTime: "DateTime",
+      isDeleted: "Boolean",
+    });
+  }
+}
+
+function buildPredicate(step: Record<string, any>): (fields: FixtureEntityFields) => PredicateNode<FixtureEntityFields> {
+  const field = step.field as string;
+  const operator = step.operator as string;
+  return (fields: FixtureEntityFields) => {
+    const ops = (fields as Record<string, any>)[field] as Record<string, (...args: unknown[]) => PredicateNode<FixtureEntityFields>>;
+    if (!ops) throw new Error(`Unknown fixture field: ${field}`);
+    if (operator === "isNull" || operator === "isNotNull") return ops[operator]();
+    if (operator === "isFalse" || operator === "isTrue") return ops[operator]();
+    return ops[operator](step.value);
+  };
+}
+
+describe("cross-sdk fixture: queryBuilder", () => {
+  const qbConfig = vectors.queryBuilder as Record<string, any>;
+  const resolverField = qbConfig.resolverField as string;
+  const defaults = (qbConfig.defaultFields as string[]).slice();
+
+  beforeEach(() => {
+    resetQueryBuilderRegistry();
+    registerQueryBuilder(
+      "FixtureEntity",
+      (transport, field, sessionKey, bearerToken) =>
+        new FixtureQueryBuilder(transport, field, defaults, sessionKey, bearerToken),
+      resolverField,
+    );
+  });
+
+  afterEach(() => {
+    resetQueryBuilderRegistry();
+    vi.restoreAllMocks();
+  });
+
+  for (const vector of qbConfig.cases as Array<Record<string, any>>) {
+    it(vector.name as string, async () => {
+      const documents: string[] = [];
+      const pageResponse = (vector.pageResponse ?? null) as Record<string, any> | null;
+      const transport: Transport = {
+        execute: vi.fn(),
+        executeRawGraphQL: (async (query: string) => {
+          documents.push(query);
+          return { [resolverField]: pageResponse ?? {} };
+        }) as Transport["executeRawGraphQL"],
+      };
+      const builder = createQueryBuilder<FixtureEntity>("FixtureEntity", transport, undefined, resolverField);
+      const steps = (vector.steps ?? []) as Array<Record<string, any>>;
+      const expectedError = (vector.expectedError ?? null) as Record<string, any> | null;
+
+      if (expectedError) {
+        let caught: unknown;
+        try {
+          for (const step of steps) {
+            const op = step.op as string;
+            if (op === "page") {
+              builder.page(step.number as number, step.size as number);
+            } else {
+              throw new Error(`Unsupported error-path step: ${op}`);
+            }
+          }
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught).toBeInstanceOf(DomainClientError);
+        expect((caught as DomainClientError).code).toBe(expectedError.code);
+        return;
+      }
+
+      let firstPage: PagedResponseShape<FixtureEntity> | undefined;
+      for (const step of steps) {
+        const op = step.op as string;
+        switch (op) {
+          case "where":
+            builder.where(buildPredicate(step));
+            break;
+          case "orderBy":
+            builder.orderBy((x) => {
+              const sort = (x as Record<string, any>)[step.field as string] as SortNode;
+              return step.direction === "desc" ? sort.desc() : sort.asc();
+            });
+            break;
+          case "thenBy":
+            builder.thenBy((x) => {
+              const sort = (x as Record<string, any>)[step.field as string] as SortNode;
+              return step.direction === "desc" ? sort.desc() : sort.asc();
+            });
+            break;
+          case "select": {
+            const selection: Record<string, true> = {};
+            for (const field of step.fields as string[]) selection[field] = true;
+            builder.select(selection as FixtureEntitySelectFields);
+            break;
+          }
+          case "page":
+            builder.page(step.number as number, step.size as number);
+            break;
+          case "take":
+            builder.take(step.count as number);
+            break;
+          case "nextPage":
+            builder.nextPage(step.size as number | undefined);
+            break;
+          case "toPage": {
+            const page = await builder.toPageAsync();
+            if (!firstPage) firstPage = page;
+            break;
+          }
+          default:
+            throw new Error(`Unsupported fixture step: ${op}`);
+        }
+      }
+
+      const expectedDocuments = vector.expectedDocuments as string[] | undefined;
+      if (expectedDocuments) {
+        expect(documents).toEqual(expectedDocuments);
+        const expectedFirst = vector.expectedFirstPage as Record<string, any>;
+        expect(firstPage).toBeDefined();
+        expect(firstPage!.pageNumber).toBe(expectedFirst.pageNumber);
+        expect(firstPage!.pageSize).toBe(expectedFirst.pageSize);
+        expect(firstPage!.totalCount).toBe(expectedFirst.totalCount);
+        expect(firstPage!.items.length).toBe(expectedFirst.itemCount);
+        expect(firstPage!.pageInfo?.endCursor).toBe(expectedFirst.endCursor);
+        expect(firstPage!.pageInfo?.hasNextPage).toBe(expectedFirst.hasNextPage);
+        return;
+      }
+
+      const expectedDocument = vector.expectedDocument as string | undefined;
+      if (expectedDocument !== undefined) {
+        expect(builder["compileGraphQL"]()).toBe(expectedDocument);
+      }
+      const expectedCount = vector.expectedCountDocument as string | undefined;
+      if (expectedCount !== undefined) {
+        expect(builder["compileGraphQLCountMode"]()).toBe(expectedCount);
+      }
+      expect(documents).toHaveLength(0);
+    });
+  }
+});

@@ -1,0 +1,590 @@
+{
+  "fixtureVersion": 1,
+  "description": "Language-neutral TKWF client SDK cross-language vectors (Dart <-> TypeScript). Both SDKs consume this exact file: Dart reads fixtures/cross-sdk-vectors.json, TS reads test-fixtures/cross-sdk/cross-sdk-vectors.json (byte-identical copy).",
+  "errorMappings": [
+    {
+      "name": "401 no body defaults to AUTH_EXPIRED",
+      "status": 401,
+      "responseBody": null,
+      "graphqlErrors": null,
+      "expected": "AUTH_EXPIRED"
+    },
+    {
+      "name": "401 body errorCode AUTH_REQUIRED passes through",
+      "status": 401,
+      "responseBody": "{\"errorCode\":\"AUTH_REQUIRED\"}",
+      "graphqlErrors": null,
+      "expected": "AUTH_REQUIRED"
+    },
+    {
+      "name": "401 body errorCode AUTH_FAILED passes through without legacy alias",
+      "status": 401,
+      "responseBody": "{\"errorCode\":\"AUTH_FAILED\"}",
+      "graphqlErrors": null,
+      "expected": "AUTH_FAILED"
+    },
+    {
+      "name": "401 body errorCode INVALID_CREDENTIALS passes through",
+      "status": 401,
+      "responseBody": "{\"errorCode\":\"INVALID_CREDENTIALS\"}",
+      "graphqlErrors": null,
+      "expected": "INVALID_CREDENTIALS"
+    },
+    {
+      "name": "401 open errorCode passes through",
+      "status": 401,
+      "responseBody": "{\"errorCode\":\"SOMETHING_ELSE\"}",
+      "graphqlErrors": null,
+      "expected": "SOMETHING_ELSE"
+    },
+    {
+      "name": "400 INVALID_ARGUMENT passes through",
+      "status": 400,
+      "responseBody": "{\"errorCode\":\"INVALID_ARGUMENT\"}",
+      "graphqlErrors": null,
+      "expected": "INVALID_ARGUMENT"
+    },
+    {
+      "name": "400 JWT_SESSION_INVALID passes through",
+      "status": 400,
+      "responseBody": "{\"errorCode\":\"JWT_SESSION_INVALID\"}",
+      "graphqlErrors": null,
+      "expected": "JWT_SESSION_INVALID"
+    },
+    {
+      "name": "400 open business errorCode passes through",
+      "status": 400,
+      "responseBody": "{\"errorCode\":\"TICKET_INVALID\"}",
+      "graphqlErrors": null,
+      "expected": "TICKET_INVALID"
+    },
+    {
+      "name": "400 simple error envelope passes through",
+      "status": 400,
+      "responseBody": "{\"error\":\"ACCOUNT_FROZEN\"}",
+      "graphqlErrors": null,
+      "expected": "ACCOUNT_FROZEN"
+    },
+    {
+      "name": "403 fixed status mapping wins over body",
+      "status": 403,
+      "responseBody": "{\"errorCode\":\"SOMETHING_ELSE\"}",
+      "graphqlErrors": null,
+      "expected": "FORBIDDEN"
+    },
+    {
+      "name": "404 NOT_FOUND",
+      "status": 404,
+      "responseBody": null,
+      "graphqlErrors": null,
+      "expected": "NOT_FOUND"
+    },
+    {
+      "name": "408 TIMEOUT",
+      "status": 408,
+      "responseBody": null,
+      "graphqlErrors": null,
+      "expected": "TIMEOUT"
+    },
+    {
+      "name": "409 CONFLICT",
+      "status": 409,
+      "responseBody": null,
+      "graphqlErrors": null,
+      "expected": "CONFLICT"
+    },
+    {
+      "name": "422 ProblemDetails open errorCode passes through",
+      "status": 422,
+      "responseBody": "{\"errorCode\":\"ACCOUNT_DISABLED\"}",
+      "graphqlErrors": null,
+      "expected": "ACCOUNT_DISABLED"
+    },
+    {
+      "name": "429 RATE_LIMITED",
+      "status": 429,
+      "responseBody": "{\"errorCode\":\"TICKET_RATE_LIMITED\"}",
+      "graphqlErrors": null,
+      "expected": "RATE_LIMITED"
+    },
+    {
+      "name": "500 SERVER_ERROR",
+      "status": 500,
+      "responseBody": null,
+      "graphqlErrors": null,
+      "expected": "SERVER_ERROR"
+    },
+    {
+      "name": "504 TIMEOUT",
+      "status": 504,
+      "responseBody": null,
+      "graphqlErrors": null,
+      "expected": "TIMEOUT"
+    },
+    {
+      "name": "GraphQL extensions AUTH_FAILED maps canonically",
+      "status": 200,
+      "responseBody": null,
+      "graphqlErrors": [
+        {
+          "message": "bad credentials",
+          "extensions": {
+            "code": "AUTH_FAILED"
+          }
+        }
+      ],
+      "expected": "AUTH_FAILED"
+    },
+    {
+      "name": "GraphQL extensions VALIDATION_ERROR maps canonically",
+      "status": 200,
+      "responseBody": null,
+      "graphqlErrors": [
+        {
+          "message": "field invalid",
+          "extensions": {
+            "code": "VALIDATION_ERROR"
+          }
+        }
+      ],
+      "expected": "VALIDATION_ERROR"
+    },
+    {
+      "name": "GraphQL message validation fallback",
+      "status": 200,
+      "responseBody": null,
+      "graphqlErrors": [
+        {
+          "message": "Validation failed for field",
+          "extensions": {}
+        }
+      ],
+      "expected": "VALIDATION_ERROR"
+    },
+    {
+      "name": "GraphQL message unauthorized fallback maps to AUTH_EXPIRED",
+      "status": 200,
+      "responseBody": null,
+      "graphqlErrors": [
+        {
+          "message": "Unauthorized request",
+          "extensions": {}
+        }
+      ],
+      "expected": "AUTH_EXPIRED"
+    },
+    {
+      "name": "unknown status without body or errors",
+      "status": 200,
+      "responseBody": null,
+      "graphqlErrors": null,
+      "expected": "UNKNOWN"
+    }
+  ],
+  "transport": [
+    {
+      "name": "success list query",
+      "operation": {
+        "field": "mockEntity",
+        "kind": "query",
+        "variables": null,
+        "selection": "totalCount nodes { id userName }"
+      },
+      "expectedDocument": "query { mockEntity { totalCount nodes { id userName } } }",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"data\":{\"mockEntity\":{\"totalCount\":2,\"nodes\":[{\"id\":1,\"userName\":\"alice\"},{\"id\":2,\"userName\":\"bob\"}]}}}"
+      },
+      "expected": {
+        "kind": "success",
+        "data": {
+          "mockEntity": {
+            "totalCount": 2,
+            "nodes": [
+              {
+                "id": 1,
+                "userName": "alice"
+              },
+              {
+                "id": 2,
+                "userName": "bob"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "success pagination with variables",
+      "operation": {
+        "field": "mockEntity",
+        "kind": "query",
+        "variables": {
+          "first": 20,
+          "after": "cursor-1"
+        },
+        "selection": "totalCount nodes { id userName } pageInfo { endCursor hasNextPage }"
+      },
+      "expectedDocument": "query($first: Int!, $after: String!) { mockEntity(first: $first, after: $after) { totalCount nodes { id userName } pageInfo { endCursor hasNextPage } } }",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"data\":{\"mockEntity\":{\"totalCount\":5,\"nodes\":[{\"id\":3,\"userName\":\"carol\"}],\"pageInfo\":{\"endCursor\":\"cursor-2\",\"hasNextPage\":true}}}}"
+      },
+      "expected": {
+        "kind": "success",
+        "data": {
+          "mockEntity": {
+            "totalCount": 5,
+            "nodes": [
+              {
+                "id": 3,
+                "userName": "carol"
+              }
+            ],
+            "pageInfo": {
+              "endCursor": "cursor-2",
+              "hasNextPage": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "401 AUTH_REQUIRED envelope with traceId",
+      "operation": {
+        "field": "mockEntity",
+        "kind": "query",
+        "variables": null,
+        "selection": "totalCount"
+      },
+      "expectedDocument": "query { mockEntity { totalCount } }",
+      "response": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/problem+json"
+        },
+        "body": "{\"errorCode\":\"AUTH_REQUIRED\",\"translationKey\":\"Error_AuthRequired\",\"messageArgs\":[\"app\"],\"traceId\":\"trace-401\"}"
+      },
+      "expected": {
+        "kind": "error",
+        "code": "AUTH_REQUIRED",
+        "httpStatus": 401,
+        "translationKey": "Error_AuthRequired",
+        "messageArgs": [
+          "app"
+        ],
+        "traceId": "trace-401"
+      }
+    },
+    {
+      "name": "403 FORBIDDEN envelope",
+      "operation": {
+        "field": "mockEntity",
+        "kind": "query",
+        "variables": null,
+        "selection": "totalCount"
+      },
+      "expectedDocument": "query { mockEntity { totalCount } }",
+      "response": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/problem+json"
+        },
+        "body": "{\"errorCode\":\"FORBIDDEN\",\"translationKey\":\"Error_Forbidden\",\"messageArgs\":[\"read\"],\"traceId\":\"trace-403\"}"
+      },
+      "expected": {
+        "kind": "error",
+        "code": "FORBIDDEN",
+        "httpStatus": 403,
+        "translationKey": "Error_Forbidden",
+        "messageArgs": [
+          "read"
+        ],
+        "traceId": "trace-403"
+      }
+    },
+    {
+      "name": "429 RATE_LIMITED retryAfterSeconds in body",
+      "operation": {
+        "field": "sendCode",
+        "kind": "mutation",
+        "variables": {
+          "phone": "13800000000"
+        },
+        "selection": null
+      },
+      "expectedDocument": "mutation($phone: String!) { sendCode(phone: $phone) }",
+      "response": {
+        "status": 429,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"errorCode\":\"RATE_LIMITED\",\"retryAfterSeconds\":7,\"traceId\":\"trace-429\"}"
+      },
+      "expected": {
+        "kind": "error",
+        "code": "RATE_LIMITED",
+        "httpStatus": 429,
+        "retryAfterSeconds": 7,
+        "traceId": "trace-429"
+      }
+    },
+    {
+      "name": "429 RATE_LIMITED retryAfter from Retry-After header",
+      "operation": {
+        "field": "sendCode",
+        "kind": "mutation",
+        "variables": {
+          "phone": "13800000000"
+        },
+        "selection": null
+      },
+      "expectedDocument": "mutation($phone: String!) { sendCode(phone: $phone) }",
+      "response": {
+        "status": 429,
+        "headers": {
+          "content-type": "application/json",
+          "retry-after": "12"
+        },
+        "body": "{\"errorCode\":\"RATE_LIMITED\"}"
+      },
+      "expected": {
+        "kind": "error",
+        "code": "RATE_LIMITED",
+        "httpStatus": 429,
+        "retryAfterSeconds": 12
+      }
+    },
+    {
+      "name": "network failure maps to NETWORK_ERROR",
+      "operation": {
+        "field": "mockEntity",
+        "kind": "query",
+        "variables": null,
+        "selection": "totalCount"
+      },
+      "expectedDocument": "query { mockEntity { totalCount } }",
+      "networkError": true,
+      "response": null,
+      "expected": {
+        "kind": "error",
+        "code": "NETWORK_ERROR"
+      }
+    },
+    {
+      "name": "200 GraphQL errors envelope preserves metadata",
+      "operation": {
+        "field": "mockEntity",
+        "kind": "query",
+        "variables": null,
+        "selection": "totalCount"
+      },
+      "expectedDocument": "query { mockEntity { totalCount } }",
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"errors\":[{\"message\":\"Forbidden resource\",\"extensions\":{\"code\":\"FORBIDDEN\",\"translationKey\":\"Error_Forbidden\",\"messageArgs\":[\"write\"],\"traceId\":\"trace-gql\"}}]}"
+      },
+      "expected": {
+        "kind": "error",
+        "code": "FORBIDDEN",
+        "httpStatus": 200,
+        "translationKey": "Error_Forbidden",
+        "messageArgs": [
+          "write"
+        ],
+        "traceId": "trace-gql"
+      }
+    }
+  ],
+  "queryBuilder": {
+    "resolverField": "mockEntity",
+    "defaultFields": [
+      "id",
+      "userName",
+      "status",
+      "amount",
+      "createTime",
+      "isDeleted"
+    ],
+    "cases": [
+      {
+        "name": "default document",
+        "steps": [],
+        "expectedDocument": "query { mockEntity(first: 100) { totalCount nodes { id userName status amount createTime isDeleted } } }"
+      },
+      {
+        "name": "full chain where + orderBy + select + page",
+        "steps": [
+          {
+            "op": "where",
+            "field": "status",
+            "operator": "eq",
+            "value": "Active"
+          },
+          {
+            "op": "orderBy",
+            "field": "createTime",
+            "direction": "desc"
+          },
+          {
+            "op": "select",
+            "fields": [
+              "id",
+              "userName"
+            ]
+          },
+          {
+            "op": "page",
+            "number": 1,
+            "size": 20
+          }
+        ],
+        "expectedDocument": "query { mockEntity(first: 20 where: { status: { eq: \"Active\" } } order: { createTime: DESC }) { totalCount nodes { id userName } } }"
+      },
+      {
+        "name": "multiple where clauses merge with and",
+        "steps": [
+          {
+            "op": "where",
+            "field": "userName",
+            "operator": "contains",
+            "value": "a"
+          },
+          {
+            "op": "where",
+            "field": "amount",
+            "operator": "gt",
+            "value": 100
+          },
+          {
+            "op": "where",
+            "field": "isDeleted",
+            "operator": "isFalse"
+          }
+        ],
+        "expectedDocument": "query { mockEntity(first: 100 where: { and: [{ userName: { contains: \"a\" } }, { amount: { gt: 100 } }, { isDeleted: { eq: false } }] }) { totalCount nodes { id userName status amount createTime isDeleted } } }"
+      },
+      {
+        "name": "order chain + take",
+        "steps": [
+          {
+            "op": "orderBy",
+            "field": "userName",
+            "direction": "asc"
+          },
+          {
+            "op": "thenBy",
+            "field": "id",
+            "direction": "desc"
+          },
+          {
+            "op": "take",
+            "count": 50
+          }
+        ],
+        "expectedDocument": "query { mockEntity(first: 50 order: { userName: ASC id: DESC }) { totalCount nodes { id userName status amount createTime isDeleted } } }"
+      },
+      {
+        "name": "count mode keeps where clause",
+        "steps": [
+          {
+            "op": "where",
+            "field": "status",
+            "operator": "eq",
+            "value": "Active"
+          }
+        ],
+        "expectedCountDocument": "query { mockEntity(first: 1 where: { status: { eq: \"Active\" } }) { totalCount } }"
+      },
+      {
+        "name": "date lte filter quotes string",
+        "steps": [
+          {
+            "op": "where",
+            "field": "createTime",
+            "operator": "lte",
+            "value": "2024-01-01T00:00:00.000Z"
+          }
+        ],
+        "expectedDocument": "query { mockEntity(first: 100 where: { createTime: { lte: \"2024-01-01T00:00:00.000Z\" } }) { totalCount nodes { id userName status amount createTime isDeleted } } }"
+      },
+      {
+        "name": "string isNull filter",
+        "steps": [
+          {
+            "op": "where",
+            "field": "userName",
+            "operator": "isNull"
+          }
+        ],
+        "expectedDocument": "query { mockEntity(first: 100 where: { userName: { eq: null } }) { totalCount nodes { id userName status amount createTime isDeleted } } }"
+      },
+      {
+        "name": "page flow caches cursor and nextPage appends after + pageInfo",
+        "steps": [
+          {
+            "op": "toPage"
+          },
+          {
+            "op": "nextPage",
+            "size": 20
+          },
+          {
+            "op": "toPage"
+          }
+        ],
+        "pageResponse": {
+          "totalCount": 5,
+          "nodes": [
+            {
+              "id": 1,
+              "userName": "alice",
+              "status": "Active",
+              "amount": 12.5,
+              "createTime": "2026-01-01T00:00:00.000Z",
+              "isDeleted": false
+            }
+          ],
+          "pageInfo": {
+            "endCursor": "cursor-1",
+            "hasNextPage": true
+          }
+        },
+        "expectedDocuments": [
+          "query { mockEntity(first: 100) { totalCount nodes { id userName status amount createTime isDeleted } } }",
+          "query { mockEntity(first: 20, after: \"cursor-1\") { totalCount nodes { id userName status amount createTime isDeleted } pageInfo { endCursor hasNextPage } } }"
+        ],
+        "expectedFirstPage": {
+          "pageNumber": 1,
+          "pageSize": 100,
+          "totalCount": 5,
+          "itemCount": 1,
+          "endCursor": "cursor-1",
+          "hasNextPage": true
+        }
+      },
+      {
+        "name": "page > 1 without cursor fails loud",
+        "steps": [
+          {
+            "op": "page",
+            "number": 2,
+            "size": 30
+          }
+        ],
+        "expectedError": {
+          "code": "INVALID_ARGUMENT"
+        }
+      }
+    ]
+  }
+}
