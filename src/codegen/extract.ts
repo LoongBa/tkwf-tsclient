@@ -112,7 +112,8 @@ export interface ContractIR {
   schemaVersion: number;
   contractHash: string;
   schemaHash: string;
-  domain?: string;
+  /** 业务域（必填非空；与 Dart IR 解析器一致） */
+  domain: string;
   /** 标量 → TS 类型覆盖（消费方 config.scalars；emitter 在默认映射之上合并） */
   scalars?: Record<string, string>;
   /** 文档渲染配置（消费方 config.doc；进入 IR 以保持 emitter 只读 IR） */
@@ -438,6 +439,13 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
       `[tkwf-contract] 不支持的 error-codes.schemaVersion：${String(errorCodes.schemaVersion)}（仅支持 2；请用新版框架重新导出 error-codes.json）→ fail-loud。`,
     );
   }
+  // S3 复审 S-1：IR.domain 必填非空（与 Dart parseContractIr 一致，消除跨仓分歧）
+  const domain = options.domain ?? apiContract.domain;
+  if (typeof domain !== "string" || !domain.trim()) {
+    throw new Error(
+      "[tkwf-contract] domain 必须是非空字符串（options.domain 或 api-contract.json 的 domain）→ fail-loud。",
+    );
+  }
 
   // 1. 构建权威服务分组映射（仅 exposeGraphQL=true 的方法可参与 GraphQL 操作 join，
   //    BLOCKER-1：禁止把 isExposed（GraphQL||REST）当 GraphQL 暴露；重复暴露 fail-loud）
@@ -628,7 +636,7 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
     schemaVersion: 1,
     contractHash,
     schemaHash,
-    ...(((options.domain ?? apiContract.domain) != null) ? { domain: options.domain ?? apiContract.domain } : {}),
+    domain,
     ...(scalars ? { scalars } : {}),
     ...(doc ? { doc } : {}),
     ...(exposureStatus ? { exposureStatus } : {}),

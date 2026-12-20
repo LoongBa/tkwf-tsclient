@@ -107,7 +107,7 @@ describe("S1 shared contract extractor (ADR150)", () => {
   it("fails loud on blank controller name / exposed method graphqlField", async () => {
     await expect(extractContractIR({
       schemaText: SCHEMA,
-      apiContract: { schemaVersion: 2, controllers: [{ name: " ", methods: [] }] },
+      apiContract: { schemaVersion: 2, domain: "merchant", controllers: [{ name: " ", methods: [] }] },
       errorCodes: ERROR_CODES,
     })).rejects.toThrow(/控制器 name 为空/);
 
@@ -115,10 +115,45 @@ describe("S1 shared contract extractor (ADR150)", () => {
       schemaText: SCHEMA,
       apiContract: {
         schemaVersion: 2,
+        domain: "merchant",
         controllers: [{ name: "AuthController", methods: [{ name: "X", graphqlField: "", isExposed: true, exposeGraphQL: true }] }],
       },
       errorCodes: ERROR_CODES,
     })).rejects.toThrow(/graphqlField 为空/);
+  });
+
+  it("S3 复审 S-1: domain 必填非空（options 或 api-contract）且始终写入 IR", async () => {
+    const noDomainConfig = { groupOverrides: { ping: "Auth" }, exposureStatus: { risky: "unexposed" as const } };
+    await expect(extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: { ...API_CONTRACT, domain: undefined },
+      errorCodes: ERROR_CODES,
+      config: noDomainConfig,
+    })).rejects.toThrow(/domain 必须是非空字符串/);
+
+    await expect(extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: { ...API_CONTRACT, domain: "   " },
+      errorCodes: ERROR_CODES,
+      config: noDomainConfig,
+    })).rejects.toThrow(/domain 必须是非空字符串/);
+
+    await expect(extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: API_CONTRACT,
+      errorCodes: ERROR_CODES,
+      config: noDomainConfig,
+      domain: "  ",
+    })).rejects.toThrow(/domain 必须是非空字符串/);
+
+    const ir = await extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: API_CONTRACT,
+      errorCodes: ERROR_CODES,
+      config: noDomainConfig,
+      domain: "billing",
+    });
+    expect(ir.domain).toBe("billing");
   });
 
   it("S1 审核: rejects legacy schemaVersion / missing exposeGraphQL / REST half-missing / duplicate graphqlField", async () => {

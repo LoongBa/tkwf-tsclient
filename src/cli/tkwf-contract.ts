@@ -119,7 +119,7 @@ async function runExtract(args: string[]): Promise<void> {
     apiContract,
     errorCodes,
     config: config as never,
-    ...(typeof domain === "string" && domain.trim() ? { domain } : {}),
+    ...(typeof domain === "string" ? { domain } : {}),
   });
   const check = opts.get("check") === true;
   writeOutput(outPath, JSON.stringify(ir, null, 2) + "\n", check);
