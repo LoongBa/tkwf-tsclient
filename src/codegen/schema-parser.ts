@@ -44,6 +44,8 @@ export interface ParsedField {
   gqlType: string;
   isNonNull: boolean;
   isList: boolean;
+  /** 列表元素是否非空（`[T!]` 的 `!`），仅 isList=true 时有效（v4.10.169 S1 审核 MAJOR-2） */
+  listElemNonNull?: boolean;
   description?: string;
   isScalar: boolean;
 }
@@ -115,26 +117,28 @@ function getDescription(node: { description?: StringValueNode | null; leadingCom
 
 // ── 字段解析 ──
 
-interface FieldParseResult { name: string; gqlType: string; isNonNull: boolean; isList: boolean; description?: string }
+interface FieldParseResult { name: string; gqlType: string; isNonNull: boolean; isList: boolean; listElemNonNull: boolean; description?: string }
 
 function parseField(field: FieldDefinitionNode): FieldParseResult {
-  const { namedType, isNonNull, isList } = stripWrapper(field.type);
+  const { namedType, isNonNull, isList, listElemNonNull } = stripWrapper(field.type);
   return {
     name: field.name.value,
     gqlType: namedType,
     isNonNull,
     isList,
+    listElemNonNull,
     description: getDescription(field),
   };
 }
 
 function parseFieldFromInputValue(field: InputValueDefinitionNode): FieldParseResult {
-  const { namedType, isNonNull, isList } = stripWrapper(field.type);
+  const { namedType, isNonNull, isList, listElemNonNull } = stripWrapper(field.type);
   return {
     name: field.name.value,
     gqlType: namedType,
     isNonNull,
     isList,
+    listElemNonNull,
     description: getDescription(field),
   };
 }
@@ -169,41 +173,6 @@ function parseArg(arg: InputValueDefinitionNode): ParsedArg {
   };
 }
 
-function toGraphQLTypeString(arg: ParsedArg): string {
-  if (!arg.isList) return `${arg.gqlType}${arg.isNonNull ? "!" : ""}`;
-  return `[${arg.gqlType}${arg.listElemNonNull ? "!" : ""}]${arg.isNonNull ? "!" : ""}`;
-}
-
-/** 由 ParsedSchema 构建操作→变量→GraphQL 类型映射（供消费端 g.ts 生成器输出 variableTypesMap）。
- * 精确重建 schema 声明类型（含列表 4 种可空性组合），非空 input 对象如 GetRankingsReqDtoInput!。
- * Oracle M1 落地：覆盖全部 4 种列表组合（[T!]! / [T]! / [T!] / [T]）。 */
-export function buildVariableTypesMap(
-  parsed: ParsedSchema,
-): Record<string, Record<string, string>> {
-  const out: Record<string, Record<string, string>> = {};
-  for (const op of parsed.operations) {
-    if (op.args.length === 0) continue;
-    const vars: Record<string, string> = {};
-    for (const arg of op.args) {
-      vars[arg.name] = toGraphQLTypeString(arg);
-    }
-    out[op.name] = vars;
-  }
-  return out;
-}
-
-/** 由 ParsedSchema 构建操作→类型单映射（供消费端生成器输出 operationKinds）。
- *  数据源为 schema 根类型权威判定（ParsedOperation.kind，Query/Mutation 根类型提取）。
- *  V1.0.11（G16 根治）：SDK 运行时纯读取该映射判定操作类型，不再走前缀启发式。
- *  对称于 buildVariableTypesMap（v1.0.10）。 */
-export function buildOperationKinds(
-  parsed: ParsedSchema,
-): Record<string, "query" | "mutation"> {
-  const out: Record<string, "query" | "mutation"> = {};
-  for (const op of parsed.operations) out[op.name] = op.kind;
-  return out;
-}
-
 // ── 类型定义解析 ──
 
 function parseObjectType(def: ObjectTypeDefinitionNode): ParsedType {
@@ -211,12 +180,13 @@ function parseObjectType(def: ObjectTypeDefinitionNode): ParsedType {
     name: def.name.value,
     kind: "object",
     fields: (def.fields ?? []).map((f) => {
-      const { name, gqlType, isNonNull, isList, description } = parseField(f);
+      const { name, gqlType, isNonNull, isList, listElemNonNull, description } = parseField(f);
       return {
         name,
         gqlType,
         isNonNull,
         isList,
+        ...(isList && listElemNonNull ? { listElemNonNull: true } : {}),
         description,
         isScalar: SCALAR_SET.has(gqlType),
       };
@@ -230,12 +200,13 @@ function parseInputType(def: InputObjectTypeDefinitionNode): ParsedType {
     name: def.name.value,
     kind: "input",
     fields: (def.fields ?? []).map((f) => {
-      const { name, gqlType, isNonNull, isList, description } = parseFieldFromInputValue(f);
+      const { name, gqlType, isNonNull, isList, listElemNonNull, description } = parseFieldFromInputValue(f);
       return {
         name,
         gqlType,
         isNonNull,
         isList,
+        ...(isList && listElemNonNull ? { listElemNonNull: true } : {}),
         description,
         isScalar: SCALAR_SET.has(gqlType),
       };
@@ -249,12 +220,13 @@ function parseInterfaceType(def: InterfaceTypeDefinitionNode): ParsedType {
     name: def.name.value,
     kind: "interface",
     fields: (def.fields ?? []).map((f) => {
-      const { name, gqlType, isNonNull, isList, description } = parseField(f);
+      const { name, gqlType, isNonNull, isList, listElemNonNull, description } = parseField(f);
       return {
         name,
         gqlType,
         isNonNull,
         isList,
+        ...(isList && listElemNonNull ? { listElemNonNull: true } : {}),
         description,
         isScalar: SCALAR_SET.has(gqlType),
       };

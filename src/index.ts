@@ -61,7 +61,7 @@ export { AuthCrypto, pbkdf2, hmac, randomSalt, randomCodeVerifier, bytesToHex, h
 export type { AuthCryptoApi } from "./crypto";
 
 // V4.9.20 — QueryBuilder 链式查询
-export { QueryBuilderBase, deriveResolverField, registerQueryBuilder, createQueryBuilder, resetQueryBuilderRegistry, getQueryBuilderFactory, LeafNode, CompoundNode, createOperators, createStringOps, createNumberOps, createDateOps, createBooleanOps, dummyAsc, dummyDesc } from "./query-builder";
+export { QueryBuilderBase, registerQueryBuilder, createQueryBuilder, resetQueryBuilderRegistry, getQueryBuilderFactory, LeafNode, CompoundNode, createOperators, createStringOps, createNumberOps, createDateOps, createBooleanOps, dummyAsc, dummyDesc } from "./query-builder";
 export type { QueryBuilderFactory } from "./query-builder";
 export { PagedResponse, PageInfoData, AggregateResponse, AggregateFieldsBuilder, GroupBuilder } from "./query-builder-types";
 export type {

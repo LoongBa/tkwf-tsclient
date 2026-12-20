@@ -49,6 +49,8 @@ export interface IrField {
   gqlType: string;
   isNonNull: boolean;
   isList: boolean;
+  /** 列表元素是否非空（`[T!]` 的 `!`），仅 isList=true 时有效（S1 审核 MAJOR-2） */
+  listElemNonNull?: boolean;
   isScalar: boolean;
   description?: string;
 }
@@ -84,6 +86,8 @@ export interface IrErrorCode {
   category: string;
   description: string;
   defaultHandling: string;
+  /** 仅客户端使用（如 NETWORK_ERROR）——不得进入服务端错误码映射表（S1 审核 MINOR-1） */
+  clientOnly?: boolean;
 }
 
 export interface CodegenDocConfig {
@@ -130,32 +134,36 @@ export interface ContractIR {
   };
 }
 
+export interface ApiControllerLike {
+  name: string;
+  moduleKey?: string;
+  moduleDefaultPrefix?: string;
+  subDomain?: string;
+  subDomainRoutePrefix?: string;
+  methods: Array<{
+    name: string;
+    graphqlField: string;
+    isExposed: boolean;
+    /** v4.10.169 S1 审核 BLOCKER-1: GraphQL 暴露判据（与 isExposed=GraphQL||REST 严格区分）；缺失 → fail-loud */
+    exposeGraphQL?: boolean;
+    apiType?: string;
+    restMethod?: string;
+    restRoute?: string;
+    parameterBindings?: Array<{ name: string; source: string; wireName: string; isBodyWrapper?: boolean }>;
+  }>;
+}
+
 export interface ApiContractLike {
   schemaVersion?: number;
   sourceHash?: string;
   domain?: string;
-  controllers: Array<{
-    name: string;
-    methods: Array<{
-      name: string;
-      graphqlField: string;
-      isExposed: boolean;
-      apiType?: string;
-      restMethod?: string;
-      restRoute?: string;
-      moduleKey?: string;
-      moduleDefaultPrefix?: string;
-      subDomain?: string;
-      subDomainRoutePrefix?: string;
-      parameterBindings?: Array<{ name: string; source: string; wireName: string; isBodyWrapper?: boolean }>;
-    }>;
-  }>;
+  controllers: ApiControllerLike[];
 }
 
 export interface ErrorCodesLike {
   schemaVersion?: number;
   sourceHash?: string;
-  codes: Array<{ name: string; code: string; category?: string; description?: string; defaultHandling?: string }>;
+  codes: Array<{ name: string; code: string; category?: string; description?: string; defaultHandling?: string; clientOnly?: boolean }>;
 }
 
 export interface CodegenConfigLike {
@@ -417,22 +425,51 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
   if (config.schemaVersion !== undefined && config.schemaVersion !== 1) {
     throw new Error(`[tkwf-contract] 不支持的 config.schemaVersion：${String(config.schemaVersion)}（仅支持 1）。`);
   }
+  // S1 审核 MINOR-4: 契约源文档 schemaVersion 必校验（v2 = 增 exposeGraphQL / clientOnly）
+  if (apiContract.schemaVersion !== 2) {
+    throw new Error(
+      `[tkwf-contract] 不支持的 api-contract.schemaVersion：${String(apiContract.schemaVersion)}（仅支持 2；请用新版框架重新导出 api-contract.json）→ fail-loud。`,
+    );
+  }
+  if (errorCodes.schemaVersion !== 2) {
+    throw new Error(
+      `[tkwf-contract] 不支持的 error-codes.schemaVersion：${String(errorCodes.schemaVersion)}（仅支持 2；请用新版框架重新导出 error-codes.json）→ fail-loud。`,
+    );
+  }
 
-  // 1. 构建权威服务分组映射（controller.Name / config.groupOverrides 显式覆盖）
-  const controllerByField = new Map<string, string>();
+  // 1. 构建权威服务分组映射（仅 exposeGraphQL=true 的方法可参与 GraphQL 操作 join，
+  //    BLOCKER-1：禁止把 isExposed（GraphQL||REST）当 GraphQL 暴露；重复暴露 fail-loud）
+  const exposedByField = new Map<string, { controller: ApiControllerLike; method: ApiControllerLike["methods"][number] }>();
   for (const controller of apiContract.controllers) {
     if (!controller?.name || !controller.name.trim()) {
       throw new Error("[tkwf-contract] api-contract 控制器 name 为空。");
     }
     for (const method of controller.methods ?? []) {
-      if (!method?.graphqlField || !method.graphqlField.trim()) {
-        if (method?.isExposed) {
-          throw new Error(`[tkwf-contract] 控制器 '${controller.name}' 暴露方法 '${method?.name ?? "?"}' 的 graphqlField 为空。`);
-        }
-        continue;
+      const label = `控制器 '${controller.name}' 方法 '${method?.name ?? "?"}'`;
+      if (typeof method?.exposeGraphQL !== "boolean") {
+        throw new Error(`[tkwf-contract] ${label} 缺少 exposeGraphQL 布尔字段（旧版 api-contract.json，请重新导出）→ fail-loud。`);
       }
-      if (method.isExposed !== false) {
-        controllerByField.set(method.graphqlField, controller.name);
+      const hasRestMethod = typeof method.restMethod === "string" && method.restMethod.trim().length > 0;
+      const hasRestRoute = typeof method.restRoute === "string" && method.restRoute.trim().length > 0;
+      if (hasRestMethod !== hasRestRoute) {
+        throw new Error(
+          `[tkwf-contract] ${label} REST 字段半缺失（restMethod='${method.restMethod ?? ""}' restRoute='${method.restRoute ?? ""}'）→ fail-loud。`,
+        );
+      }
+      if (method.exposeGraphQL) {
+        if (method.isExposed === false) {
+          throw new Error(`[tkwf-contract] ${label} exposeGraphQL=true 但 isExposed=false（契约元数据矛盾）→ fail-loud。`);
+        }
+        if (!method.graphqlField || !method.graphqlField.trim()) {
+          throw new Error(`[tkwf-contract] ${label} 暴露方法 graphqlField 为空 → fail-loud。`);
+        }
+        const existing = exposedByField.get(method.graphqlField);
+        if (existing) {
+          throw new Error(
+            `[tkwf-contract] 重复 GraphQL 暴露字段 '${method.graphqlField}'：控制器 '${existing.controller.name}'（${existing.method.name}）与 '${controller.name}'（${method.name}）均声明 exposeGraphQL=true → fail-loud。`,
+          );
+        }
+        exposedByField.set(method.graphqlField, { controller, method });
       }
     }
   }
@@ -445,7 +482,14 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
 
   const exposure = config.exposureStatus ?? {};
   const groupOverrides = config.groupOverrides ?? {};
+  const schemaOpNames = new Set(parsed.operations.map((o) => o.name));
   for (const [field, serviceName] of Object.entries(groupOverrides)) {
+    if (!schemaOpNames.has(field)) {
+      throw new Error(`[tkwf-contract] config.groupOverrides['${field}'] 未命中任何 schema 操作 → fail-loud。`);
+    }
+    if (exposure[field] === "unexposed") {
+      throw new Error(`[tkwf-contract] config.groupOverrides['${field}'] 与 exposureStatus='unexposed' 互斥 → fail-loud。`);
+    }
     if (typeof serviceName !== "string" || !serviceName.trim()) {
       throw new Error(`[tkwf-contract] groupOverrides['${field}'] 服务分组名称为空 → fail-loud。`);
     }
@@ -457,7 +501,9 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
   for (const op of parsed.operations) {
     if (exposure[op.name] === "unexposed") continue;
     const override = groupOverrides[op.name];
-    const controller = controllerByField.get(op.name);
+    const exposed = exposedByField.get(op.name);
+    const controller = exposed ? exposed.controller.name : undefined;
+    const contractMethod = exposed?.method;
     const service = override ?? (controller ? normalizeControllerName(controller) : undefined);
     if (!service) {
       throw new Error(
@@ -476,18 +522,20 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
     const variableTypes: Record<string, string> = {};
     for (const a of args) variableTypes[a.name] = a.variableType;
 
-    const contractMethod = apiContract.controllers
-      .flatMap((c) => (c.methods ?? []).map((m) => ({ controller: c, method: m })))
-      .find((x) => x.method.graphqlField === op.name)?.method;
-    const rest: IrRest | undefined = contractMethod && (contractMethod.restMethod || contractMethod.restRoute)
+    // BLOCKER-1: REST 与分组复用同一选定（exposeGraphQL=true）控制器方法，不再跨控制器 find 首匹配；
+    // 控制器级 module/subDomain 字段从 controller 读取（api-contract 中它们不在 method 上）。
+    const restMethod = contractMethod?.restMethod?.trim() ?? "";
+    const restRoute = contractMethod?.restRoute?.trim() ?? "";
+    const rest: IrRest | undefined = contractMethod && restMethod && restRoute
       ? {
-          method: contractMethod.restMethod ?? "",
-          route: contractMethod.restRoute ?? "",
-          moduleKey: contractMethod.moduleKey ?? "",
-          moduleDefaultPrefix: contractMethod.moduleDefaultPrefix ?? "",
-          ...(contractMethod.subDomain ? { subDomain: contractMethod.subDomain } : {}),
-          ...(contractMethod.subDomainRoutePrefix ? { subDomainRoutePrefix: contractMethod.subDomainRoutePrefix } : {}),
-          exposed: true,
+          method: restMethod,
+          route: restRoute,
+          moduleKey: exposed?.controller.moduleKey ?? "",
+          moduleDefaultPrefix: exposed?.controller.moduleDefaultPrefix ?? "",
+          ...(exposed?.controller.subDomain ? { subDomain: exposed.controller.subDomain } : {}),
+          ...(exposed?.controller.subDomainRoutePrefix ? { subDomainRoutePrefix: exposed.controller.subDomainRoutePrefix } : {}),
+          // 由已校验的 REST 端点字段派生（非硬编码）
+          exposed: Boolean(restMethod && restRoute),
           bindings: (contractMethod.parameterBindings ?? []).map((b) => ({
             name: b.name,
             source: b.source,
@@ -523,6 +571,7 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
         gqlType: f.gqlType,
         isNonNull: f.isNonNull,
         isList: f.isList,
+        ...(f.listElemNonNull ? { listElemNonNull: true } : {}),
         isScalar: f.isScalar,
         ...(f.description ? { description: f.description } : {}),
       })),
@@ -542,6 +591,7 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
       category: c.category ?? "business",
       description: c.description ?? "",
       defaultHandling: c.defaultHandling ?? "showMessage",
+      ...(c.clientOnly === true ? { clientOnly: true } : {}),
     };
   });
   for (const extra of config.errorCodes ?? []) {
@@ -597,9 +647,25 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
   };
 }
 
-/** 从 error-codes.json 生成 TS `error-codes.ts`（替代手抄产物；P2 单源）。 */
+/** 从 error-codes.json 生成 TS `error-codes.ts`（替代手抄产物；P2 单源）。
+ * S1 审核 MINOR-1: 校验 TS 标识符/码格式/唯一性；clientOnly 码（NETWORK_ERROR）不进 SERVER_CODE_MAP。 */
 export function renderTsErrorCodes(errorCodes: ErrorCodesLike): string {
   if (!errorCodes?.codes?.length) throw new Error("[tkwf-contract] error-codes 为空，无法生成 TS 常量。");
+  const seenNames = new Set<string>();
+  const seenCodes = new Set<string>();
+  for (const c of errorCodes.codes) {
+    if (!c?.name || !c?.code) throw new Error("[tkwf-contract] error-codes 条目缺少 name/code。");
+    if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(c.name)) {
+      throw new Error(`[tkwf-contract] error-codes name '${c.name}' 不是合法 TS 标识符 → fail-loud。`);
+    }
+    if (!/^[A-Z][A-Z0-9_]*$/.test(c.code)) {
+      throw new Error(`[tkwf-contract] error-codes code '${c.code}' 格式非法（须为 UPPER_SNAKE_CASE）→ fail-loud。`);
+    }
+    if (seenNames.has(c.name)) throw new Error(`[tkwf-contract] error-codes 重复 name '${c.name}' → fail-loud。`);
+    if (seenCodes.has(c.code)) throw new Error(`[tkwf-contract] error-codes 重复 code '${c.code}' → fail-loud。`);
+    seenNames.add(c.name);
+    seenCodes.add(c.code);
+  }
   const lines: string[] = [
     "// <auto-generated/>",
     "// 自动生成，请勿手动修改（源：error-codes.json；工具：@tkwf/tsclient tkwf-contract）",
@@ -607,13 +673,13 @@ export function renderTsErrorCodes(errorCodes: ErrorCodesLike): string {
     "export const ErrorCodes = {",
   ];
   for (const c of errorCodes.codes) {
-    if (!c.name || !c.code) throw new Error("[tkwf-contract] error-codes 条目缺少 name/code。");
     lines.push(`  ${c.name}: ${JSON.stringify(c.code)},`);
   }
   lines.push("} as const;", "", "export type ErrorCode = (typeof ErrorCodes)[keyof typeof ErrorCodes];", "");
-  lines.push("/** Maps server-side error codes to canonical ErrorCode */");
+  lines.push("/** Maps server-side error codes to canonical ErrorCode（clientOnly 码不映射，如 NETWORK_ERROR） */");
   lines.push("export const SERVER_CODE_MAP: Record<string, ErrorCode> = {");
   for (const c of errorCodes.codes) {
+    if (c.clientOnly === true) continue;
     lines.push(`  ${c.code}: ErrorCodes.${c.name},`);
   }
   lines.push("};", "");

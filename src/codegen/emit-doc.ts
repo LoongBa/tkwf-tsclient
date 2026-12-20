@@ -18,11 +18,17 @@ function toTsType(
   gqlType: string,
   isList: boolean,
   isNonNull: boolean,
+  listElemNonNull: boolean | undefined,
   scalarMap: Record<string, string>,
 ): string {
   const base = scalarMap[gqlType] ?? gqlType;
-  let result = base;
-  if (isList) result = `${result}[]`;
+  let result: string;
+  if (isList) {
+    const elem = listElemNonNull ? base : `${base} | null`;
+    result = `Array<${elem}>`;
+  } else {
+    result = base;
+  }
   if (!isNonNull) result = `${result} | null`;
   return result;
 }
@@ -30,7 +36,7 @@ function toTsType(
 function formatArgs(args: IrOperation["args"], scalarMap: Record<string, string>): string {
   if (args.length === 0) return "—";
   const fields = args.map((a) => {
-    const tsType = toTsType(a.gqlType, a.isList, a.isNonNull, scalarMap);
+    const tsType = toTsType(a.gqlType, a.isList, a.isNonNull, a.listElemNonNull, scalarMap);
     return `${a.name}${a.isNonNull ? "" : "?"}: ${tsType}`;
   });
   return `{ ${fields.join("; ")} }`;
@@ -148,7 +154,7 @@ export function renderGraphQLApiDoc(ir: ContractIR): string {
         const fields = dtoFieldMap.get(op.returnType);
         if (fields) {
           for (const f of fields) {
-            const tsType = toTsType(f.gqlType, f.isList, f.isNonNull, scalarMap);
+            const tsType = toTsType(f.gqlType, f.isList, f.isNonNull, f.listElemNonNull, scalarMap);
             const fieldRef = f.isScalar ? tsType : `\`${f.gqlType}\``;
             lines.push(`| | ⤷ \`${f.name}\`: ${fieldRef} | | | | | |`);
           }

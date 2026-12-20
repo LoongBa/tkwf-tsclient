@@ -1,8 +1,9 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "sourceHash": "sha256:parity-ec",
   "codes": [
     { "name": "AuthRequired", "code": "AUTH_REQUIRED", "category": "auth", "description": "d", "defaultHandling": "redirectLogin" },
-    { "name": "Forbidden", "code": "FORBIDDEN", "category": "auth", "description": "d", "defaultHandling": "deny" }
+    { "name": "Forbidden", "code": "FORBIDDEN", "category": "auth", "description": "d", "defaultHandling": "deny" },
+    { "name": "NetworkError", "code": "NETWORK_ERROR", "category": "network", "description": "d", "defaultHandling": "retry", "clientOnly": true }
   ]
 }

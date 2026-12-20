@@ -7,6 +7,7 @@ type Query {
     order: [PaymentLogSortInput!]
   ): PaymentLogConnection
   listPaymentLogs(where: PaymentLogFilterInput): [PaymentLog!]!
+  getChannelConfigs(names: [String], labels: [String!], ids: [Long!]!, where: ChannelConfigFilterInput): ChannelConfigConnection
 }
 
 type Mutation {
@@ -87,6 +88,23 @@ input StringOperationFilterInput {
 
 input SortEnumType {
   id: String
+}
+
+type ChannelConfig {
+  id: Long!
+  labels: [String]
+  tags: [String!]!
+  notes: [String!]
+  regions: [String]!
+}
+
+type ChannelConfigConnection {
+  nodes: [ChannelConfig!]!
+  totalCount: Int!
+}
+
+input ChannelConfigFilterInput {
+  name: StringOperationFilterInput
 }
 
 type PaymentLogConnection {

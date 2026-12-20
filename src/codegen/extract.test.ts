@@ -15,7 +15,7 @@ type Mutation {
 type LoginPayload { success: Boolean! userName: String sessionKey: String }
 input PaymentLogFilterInput { id: LongOperationFilterInput }
 input LongOperationFilterInput { eq: Long }
-input SortEnumType { unused: String }
+input SortEnumType { unused: String ids: [Long!] tags: [String] }
 type PaymentLog { id: Long! amount: Decimal! paymentTime: DateTime! status: OrderStatus! remark: String }
 enum OrderStatus { PENDING PAID }
 type PaymentLogConnection { nodes: [PaymentLog!]! totalCount: Int! }
@@ -25,27 +25,27 @@ scalar DateTime
 `;
 
 const API_CONTRACT = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   sourceHash: "sha256:x",
   domain: "merchant",
   controllers: [
     {
       name: "AuthController",
       methods: [
-        { name: "LoginByPasswordAsync", graphqlField: "loginByPassword", isExposed: true, apiType: "Mutation", restMethod: "POST", restRoute: "/auth/login-by-password", moduleKey: "", moduleDefaultPrefix: "", parameterBindings: [] },
+        { name: "LoginByPasswordAsync", graphqlField: "loginByPassword", isExposed: true, exposeGraphQL: true, apiType: "Mutation", restMethod: "POST", restRoute: "/auth/login-by-password", moduleKey: "", moduleDefaultPrefix: "", parameterBindings: [] },
       ],
     },
     {
       name: "PaymentLogQueryController",
       methods: [
-        { name: "PaymentLog", graphqlField: "paymentLog", isExposed: true, apiType: "Query", restMethod: "", restRoute: "", moduleKey: "", moduleDefaultPrefix: "", parameterBindings: [] },
+        { name: "PaymentLog", graphqlField: "paymentLog", isExposed: true, exposeGraphQL: true, apiType: "Query", restMethod: "", restRoute: "", moduleKey: "", moduleDefaultPrefix: "", parameterBindings: [] },
       ],
     },
   ],
 };
 
 const ERROR_CODES = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   sourceHash: "sha256:y",
   codes: [
     { name: "AuthRequired", code: "AUTH_REQUIRED", category: "auth", description: "d", defaultHandling: "redirectLogin" },
@@ -107,17 +107,156 @@ describe("S1 shared contract extractor (ADR150)", () => {
   it("fails loud on blank controller name / exposed method graphqlField", async () => {
     await expect(extractContractIR({
       schemaText: SCHEMA,
-      apiContract: { controllers: [{ name: " ", methods: [] }] },
+      apiContract: { schemaVersion: 2, controllers: [{ name: " ", methods: [] }] },
       errorCodes: ERROR_CODES,
     })).rejects.toThrow(/控制器 name 为空/);
 
     await expect(extractContractIR({
       schemaText: SCHEMA,
       apiContract: {
-        controllers: [{ name: "AuthController", methods: [{ name: "X", graphqlField: "", isExposed: true }] }],
+        schemaVersion: 2,
+        controllers: [{ name: "AuthController", methods: [{ name: "X", graphqlField: "", isExposed: true, exposeGraphQL: true }] }],
       },
       errorCodes: ERROR_CODES,
     })).rejects.toThrow(/graphqlField 为空/);
+  });
+
+  it("S1 审核: rejects legacy schemaVersion / missing exposeGraphQL / REST half-missing / duplicate graphqlField", async () => {
+    await expect(extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: { ...API_CONTRACT, schemaVersion: 1 },
+      errorCodes: ERROR_CODES,
+    })).rejects.toThrow(/api-contract\.schemaVersion/);
+
+    await expect(extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: API_CONTRACT,
+      errorCodes: { ...ERROR_CODES, schemaVersion: 1 },
+    })).rejects.toThrow(/error-codes\.schemaVersion/);
+
+    const noFlag = structuredClone(API_CONTRACT) as any;
+    delete noFlag.controllers[0].methods[0].exposeGraphQL;
+    await expect(extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: noFlag,
+      errorCodes: ERROR_CODES,
+      config: { groupOverrides: { ping: "Auth" } },
+    })).rejects.toThrow(/缺少 exposeGraphQL/);
+
+    const halfRest = structuredClone(API_CONTRACT) as any;
+    halfRest.controllers[0].methods[0].restRoute = "";
+    halfRest.controllers[0].methods[0].restMethod = "GET";
+    await expect(extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: halfRest,
+      errorCodes: ERROR_CODES,
+      config: { groupOverrides: { ping: "Auth" } },
+    })).rejects.toThrow(/REST 字段半缺失/);
+
+    const dup = structuredClone(API_CONTRACT);
+    dup.controllers.push({
+      name: "DupController",
+      methods: [
+        { name: "DupPaymentLog", graphqlField: "paymentLog", isExposed: true, exposeGraphQL: true, apiType: "Query", restMethod: "", restRoute: "", moduleKey: "", moduleDefaultPrefix: "", parameterBindings: [] },
+      ],
+    });
+    await expect(extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: dup,
+      errorCodes: ERROR_CODES,
+      config: { exposureStatus: { risky: "unexposed" } },
+    })).rejects.toThrow(/重复 GraphQL 暴露字段 'paymentLog'/);
+  });
+
+  it("S1 审核 BLOCKER-1: REST-only (exposeGraphQL=false) 方法不参与 GraphQL 暴露 join，REST 只取同一暴露方法", async () => {
+    const restOnly = {
+      schemaVersion: 2,
+      sourceHash: "sha256:x",
+      domain: "merchant",
+      controllers: [
+        {
+          name: "PasswordLoginController",
+          methods: [
+            { name: "LoginAsync", graphqlField: "loginByPassword", isExposed: true, exposeGraphQL: true, apiType: "Mutation", restMethod: "POST", restRoute: "/login/password", moduleKey: "", moduleDefaultPrefix: "", parameterBindings: [] },
+          ],
+        },
+        {
+          name: "ExternalLoginController",
+          methods: [
+            { name: "LoginAsync", graphqlField: "loginByPassword", isExposed: true, exposeGraphQL: false, apiType: "Mutation", restMethod: "POST", restRoute: "/login/external", moduleKey: "", moduleDefaultPrefix: "", parameterBindings: [] },
+          ],
+        },
+      ],
+    };
+    const ir = await extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: restOnly as never,
+      errorCodes: ERROR_CODES,
+      config: { groupOverrides: { ping: "Auth" }, exposureStatus: { risky: "unexposed", paymentLog: "unexposed" } },
+    });
+    const op = ir.operations.find((o) => o.field === "loginByPassword")!;
+    expect(op.service).toBe("PasswordLogin");
+    expect(op.rest?.route).toBe("/login/password");
+
+    // 仅 REST-only 暴露时（无 exposeGraphQL=true）不得被当作 GraphQL 暴露
+    const onlyRest = structuredClone(restOnly);
+    onlyRest.controllers = [onlyRest.controllers[1]];
+    await expect(extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: onlyRest,
+      errorCodes: ERROR_CODES,
+      config: { groupOverrides: { ping: "Auth" }, exposureStatus: { risky: "unexposed", paymentLog: "unexposed" } },
+    })).rejects.toThrow(/缺少权威服务分组/);
+  });
+
+  it("S1 审核: groupOverrides 必须命中 schema 操作、与 unexposed 互斥、服务名非空", async () => {
+    await expect(extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: API_CONTRACT,
+      errorCodes: ERROR_CODES,
+      config: { groupOverrides: { noSuchOp: "Auth" }, exposureStatus: { risky: "unexposed" } },
+    })).rejects.toThrow(/groupOverrides\['noSuchOp'\] 未命中/);
+
+    await expect(extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: API_CONTRACT,
+      errorCodes: ERROR_CODES,
+      config: { groupOverrides: { risky: "Auth" }, exposureStatus: { risky: "unexposed" } },
+    })).rejects.toThrow(/互斥/);
+
+    await expect(extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: API_CONTRACT,
+      errorCodes: ERROR_CODES,
+      config: { groupOverrides: { risky: "  " } },
+    })).rejects.toThrow(/服务分组名称为空/);
+  });
+
+  it("S1 审核 MAJOR-2: 透传 listElemNonNull（args 与 fields 的 [T] vs [T!]）", async () => {
+    const ir = await extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: API_CONTRACT,
+      errorCodes: ERROR_CODES,
+      config: { groupOverrides: { ping: "Auth" }, exposureStatus: { risky: "unexposed" } },
+    });
+    const input = ir.types.find((t) => t.name === "SortEnumType")!;
+    expect(input.fields.find((f) => f.name === "ids")?.listElemNonNull).toBe(true);
+    expect(input.fields.find((f) => f.name === "tags")?.listElemNonNull).toBeUndefined();
+
+    const schemaWithArgs = SCHEMA.replace(
+      "loginByPassword(userName: String!, password: String!): LoginPayload!",
+      "loginByPassword(userName: String!, password: String!, ids: [Long!], tags: [String]): LoginPayload!",
+    );
+    const ir2 = await extractContractIR({
+      schemaText: schemaWithArgs,
+      apiContract: API_CONTRACT,
+      errorCodes: ERROR_CODES,
+      config: { groupOverrides: { ping: "Auth" }, exposureStatus: { risky: "unexposed" } },
+    });
+    const login = ir2.operations.find((o) => o.field === "loginByPassword")!;
+    expect(login.args.find((a) => a.name === "ids")).toMatchObject({ isList: true, listElemNonNull: true, variableType: "[Long!]" });
+    expect(login.args.find((a) => a.name === "tags")).toMatchObject({ isList: true, variableType: "[String]" });
+    expect(login.args.find((a) => a.name === "tags")?.listElemNonNull).toBeUndefined();
   });
 
   it("is deterministic and contractHash changes when schema changes", async () => {
@@ -174,6 +313,25 @@ describe("S1 shared contract extractor (ADR150)", () => {
     expect(ts).toContain("// <auto-generated/>");
     expect(ts).toContain('AuthRequired: "AUTH_REQUIRED"');
     expect(ts).toContain('AUTH_REQUIRED: ErrorCodes.AuthRequired');
+  });
+
+  it("S1 审核 MINOR-1: clientOnly 码不进 SERVER_CODE_MAP；非法标识符/格式/重复码 fail-loud", () => {
+    const ts = renderTsErrorCodes({
+      schemaVersion: 2,
+      codes: [
+        { name: "NetworkError", code: "NETWORK_ERROR", clientOnly: true },
+        { name: "AuthRequired", code: "AUTH_REQUIRED" },
+      ],
+    });
+    expect(ts).toContain('NetworkError: "NETWORK_ERROR"');
+    expect(ts).toContain("AUTH_REQUIRED: ErrorCodes.AuthRequired");
+    expect(ts).not.toContain("NETWORK_ERROR: ErrorCodes.NetworkError");
+
+    expect(() => renderTsErrorCodes({ codes: [{ name: "bad-name", code: "BAD_CODE" }] })).toThrow(/不是合法 TS 标识符/);
+    expect(() => renderTsErrorCodes({ codes: [{ name: "Bad", code: "bad-code" }] })).toThrow(/格式非法/);
+    expect(() => renderTsErrorCodes({ codes: [{ name: "A", code: "X" }, { name: "A", code: "Y" }] })).toThrow(/重复 name/);
+    expect(() => renderTsErrorCodes({ codes: [{ name: "A", code: "X" }, { name: "B", code: "X" }] })).toThrow(/重复 code/);
+    expect(() => renderTsErrorCodes({ codes: [] })).toThrow(/为空/);
   });
 
   it("canonicalJson sorts object keys deterministically", () => {

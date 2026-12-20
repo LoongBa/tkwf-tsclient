@@ -1,118 +1,134 @@
 {
-  "schemaVersion": 1,
-  "sourceHash": "sha256:85c91f1b7a4b293207ace84a7e958225db09cf79cca3b29629163a27b768020c",
+  "schemaVersion": 2,
+  "sourceHash": "sha256:f00a1e9a4c8c59eda1b691af2550b4d31614b947004c5627e4edd73509b465b4",
   "codes": [
     {
       "name": "AuthRequired",
       "code": "AUTH_REQUIRED",
       "category": "auth",
       "description": "需要认证：未登录或会话已过期，客户端应跳转登录。",
-      "defaultHandling": "redirectLogin"
+      "defaultHandling": "redirectLogin",
+      "clientOnly": false
     },
     {
       "name": "AuthFailed",
       "code": "AUTH_FAILED",
       "category": "auth",
       "description": "登录过程失败：用户名或密码错误 / 登录被拒。",
-      "defaultHandling": "notifyLoginFailed"
+      "defaultHandling": "notifyLoginFailed",
+      "clientOnly": false
     },
     {
       "name": "Forbidden",
       "code": "FORBIDDEN",
       "category": "auth",
       "description": "权限不足：已认证但无操作权限。",
-      "defaultHandling": "deny"
+      "defaultHandling": "deny",
+      "clientOnly": false
     },
     {
       "name": "NotFound",
       "code": "NOT_FOUND",
       "category": "business",
       "description": "请求的资源不存在。",
-      "defaultHandling": "showMessage"
+      "defaultHandling": "showMessage",
+      "clientOnly": false
     },
     {
       "name": "ValidationError",
       "code": "VALIDATION_ERROR",
       "category": "business",
       "description": "参数校验失败。",
-      "defaultHandling": "showValidation"
+      "defaultHandling": "showValidation",
+      "clientOnly": false
     },
     {
       "name": "Conflict",
       "code": "CONFLICT",
       "category": "business",
       "description": "业务冲突（如重复创建）。",
-      "defaultHandling": "notifyConflict"
+      "defaultHandling": "notifyConflict",
+      "clientOnly": false
     },
     {
       "name": "DomainError",
       "code": "DOMAIN_ERROR",
       "category": "business",
       "description": "通用业务逻辑错误。",
-      "defaultHandling": "showMessage"
+      "defaultHandling": "showMessage",
+      "clientOnly": false
     },
     {
       "name": "InternalError",
       "code": "INTERNAL_ERROR",
       "category": "system",
       "description": "未预期的服务器内部错误。",
-      "defaultHandling": "retryLater"
+      "defaultHandling": "retryLater",
+      "clientOnly": false
     },
     {
       "name": "NetworkError",
       "code": "NETWORK_ERROR",
       "category": "system",
       "description": "网络连接失败（仅客户端使用）。",
-      "defaultHandling": "retryLater"
+      "defaultHandling": "retryLater",
+      "clientOnly": true
     },
     {
       "name": "DomainInitError",
       "code": "DOMAIN_INIT_ERROR",
       "category": "system",
       "description": "框架初始化失败。",
-      "defaultHandling": "contactSupport"
+      "defaultHandling": "contactSupport",
+      "clientOnly": false
     },
     {
       "name": "SystemSetupRequired",
       "code": "SYSTEM_SETUP_REQUIRED",
       "category": "system",
       "description": "系统尚未完成业务配置（SystemSetupRequiredException）。",
-      "defaultHandling": "setupRequired"
+      "defaultHandling": "setupRequired",
+      "clientOnly": false
     },
     {
       "name": "InfrastructureOffline",
       "code": "INFRASTRUCTURE_OFFLINE",
       "category": "system",
       "description": "基础设施不可用（InfrastructureInaccessibleException）。",
-      "defaultHandling": "retryLater"
+      "defaultHandling": "retryLater",
+      "clientOnly": false
     },
     {
       "name": "RateLimited",
       "code": "RATE_LIMITED",
       "category": "rate-limit",
       "description": "请求过于频繁（RateLimitedException）——按 Retry-After 延迟后重试。",
-      "defaultHandling": "backoff"
+      "defaultHandling": "backoff",
+      "clientOnly": false
     },
     {
       "name": "InvalidCredentials",
       "code": "INVALID_CREDENTIALS",
       "category": "auth",
       "description": "凭据无效（InvalidCredentialsException）——令牌/票据等凭据本身不被接受。",
-      "defaultHandling": "notifyLoginFailed"
+      "defaultHandling": "notifyLoginFailed",
+      "clientOnly": false
     },
     {
       "name": "ServiceNotConfigured",
       "code": "SERVICE_NOT_CONFIGURED",
       "category": "upstream",
       "description": "服务未配置（ServiceNotConfiguredException）——能力被调用但缺少配置/密钥/开关。",
-      "defaultHandling": "contactSupport"
+      "defaultHandling": "contactSupport",
+      "clientOnly": false
     },
     {
       "name": "UpstreamServiceError",
       "code": "UPSTREAM_SERVICE_ERROR",
       "category": "upstream",
       "description": "上游服务故障（UpstreamServiceException）——下游依赖返回错误或超时。",
-      "defaultHandling": "retryLater"
+      "defaultHandling": "retryLater",
+      "clientOnly": false
     }
   ]
 }

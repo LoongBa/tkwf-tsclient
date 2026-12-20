@@ -16,19 +16,56 @@ import {
   type ContractIR,
 } from "../codegen/index.js";
 
-function parseOptions(args: string[]): Map<string, string | boolean> {
+interface CommandOptionSpec {
+  value: string[];
+  flag: string[];
+  required: string[];
+}
+
+// S1 审核 MINOR-4: 选项白名单（未知选项/拼错如 --doc_out 硬失败）+ 重复选项硬失败
+const COMMAND_OPTIONS: Record<string, CommandOptionSpec> = {
+  extract: {
+    value: ["schema", "api-contract", "error-codes", "out", "config", "domain"],
+    flag: ["check"],
+    required: ["schema", "api-contract", "error-codes", "out"],
+  },
+  emit: {
+    value: ["ir", "out", "doc-out"],
+    flag: ["check"],
+    required: ["ir"],
+  },
+  "error-codes": {
+    value: ["error-codes", "out"],
+    flag: ["check"],
+    required: ["error-codes", "out"],
+  },
+};
+
+function parseOptions(command: string, args: string[]): Map<string, string | boolean> {
+  const spec = COMMAND_OPTIONS[command];
+  const allowedValues = new Set(spec.value);
+  const allowedFlags = new Set(spec.flag);
   const out = new Map<string, string | boolean>();
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (!arg.startsWith("--")) throw new Error(`[tkwf-contract] 未知参数：${arg}`);
     const key = arg.slice(2);
-    if (key === "check") {
+    if (!key) throw new Error("[tkwf-contract] 非法选项：--");
+    if (out.has(key)) throw new Error(`[tkwf-contract] 重复选项：--${key}`);
+    if (allowedFlags.has(key)) {
       out.set(key, true);
-    } else {
+    } else if (allowedValues.has(key)) {
       const value = args[++i];
-      if (value === undefined || value.startsWith("--")) throw new Error(`[tkwf-contract] 选项 --${key} 缺少值。`);
+      if (value === undefined || value.startsWith("--") || !value.trim()) {
+        throw new Error(`[tkwf-contract] 选项 --${key} 缺少值。`);
+      }
       out.set(key, value);
+    } else {
+      throw new Error(`[tkwf-contract] 命令 ${command} 不支持选项 --${key}（允许：${[...spec.value, ...spec.flag].map((k) => "--" + k).join(" ")}）`);
     }
+  }
+  for (const req of spec.required) {
+    if (typeof out.get(req) !== "string") throw new Error(`[tkwf-contract] 缺少必填选项 --${req}。`);
   }
   return out;
 }
@@ -63,7 +100,7 @@ function writeOutput(outPath: string, content: string, check: boolean): void {
 }
 
 async function runExtract(args: string[]): Promise<void> {
-  const opts = parseOptions(args);
+  const opts = parseOptions("extract", args);
   const schemaPath = resolve(requireOption(opts, "schema"));
   const apiContractPath = resolve(requireOption(opts, "api-contract"));
   const errorCodesPath = resolve(requireOption(opts, "error-codes"));
@@ -84,12 +121,13 @@ async function runExtract(args: string[]): Promise<void> {
     config: config as never,
     ...(typeof domain === "string" && domain.trim() ? { domain } : {}),
   });
-  writeOutput(outPath, JSON.stringify(ir, null, 2) + "\n", opts.get("check") === true);
-  console.log(`[tkwf-contract] IR OK: ${ir.operations.length} operations, ${ir.types.length} types, ${ir.enums.length} enums, ${ir.queryableEntities.length} queryable entities → ${outPath}`);
+  const check = opts.get("check") === true;
+  writeOutput(outPath, JSON.stringify(ir, null, 2) + "\n", check);
+  console.log(`[tkwf-contract] IR OK${check ? " (--check)" : ""}: ${ir.operations.length} operations, ${ir.types.length} types, ${ir.enums.length} enums, ${ir.queryableEntities.length} queryable entities → ${outPath}`);
 }
 
 function runEmit(args: string[]): void {
-  const opts = parseOptions(args);
+  const opts = parseOptions("emit", args);
   const irPath = resolve(requireOption(opts, "ir"));
   const outOpt = opts.get("out");
   const docOutOpt = opts.get("doc-out");
@@ -114,13 +152,14 @@ function runEmit(args: string[]): void {
 }
 
 function runErrorCodes(args: string[]): void {
-  const opts = parseOptions(args);
+  const opts = parseOptions("error-codes", args);
   const errorCodesPath = resolve(requireOption(opts, "error-codes"));
   const outPath = resolve(requireOption(opts, "out"));
   const errorCodes = readJson(errorCodesPath, "error-codes") as never;
   const ts = renderTsErrorCodes(errorCodes);
-  writeOutput(outPath, ts, opts.get("check") === true);
-  console.log(`[tkwf-contract] TS error-codes OK → ${outPath}`);
+  const check = opts.get("check") === true;
+  writeOutput(outPath, ts, check);
+  console.log(`[tkwf-contract] TS error-codes OK${check ? " (--check)" : ""} → ${outPath}`);
 }
 
 export async function runCli(argv: string[]): Promise<void> {

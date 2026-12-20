@@ -117,8 +117,9 @@ describe("QueryBuilder", () => {
     );
     resetQueryBuilderRegistry(); // 每次测试前重置注册表，隔离测试污染
     // 重新注册 MockEntity（V1.0.12：转发第 4 参 bearerToken——codegen 工厂须同步更新以支持 JWT 会话透传）
+    // v4.10.169 S1 审核 MAJOR-1：第三参 resolverField 来自 IR（不再由 deriveResolverField 启发式推导）
     registerQueryBuilder("MockEntity", (transport, field, sessionKey, bearerToken) =>
-      new MockEntityQueryBuilder(transport, field, sessionKey, bearerToken));
+      new MockEntityQueryBuilder(transport, field, sessionKey, bearerToken), "mockEntity");
   });
 
   afterEach(() => {
@@ -799,6 +800,36 @@ const count = await qb.countAsync();
       const cloned = qb.clone() as unknown as { _bearerToken?: string };
 
       expect(cloned._bearerToken).toBe("tk-bearer");
+    });
+  });
+
+  // v4.10.169 S1 审核 MAJOR-1：resolverField 显式消费（IR 注册元数据 / 显式传参），禁止 camelCase 启发式回落
+  describe("S1 MAJOR-1 resolverField is explicit (no deriveResolverField fallback)", () => {
+    const factory = (transport: any, field: string, sessionKey?: string) =>
+      new MockEntityQueryBuilder(transport, field, sessionKey);
+
+    it("uses resolverField from registration metadata", () => {
+      resetQueryBuilderRegistry();
+      registerQueryBuilder("MockEntity", factory, "getMockEntities");
+      const qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
+      expect(qb["compileGraphQL"]()).toContain("getMockEntities(first: 100)");
+    });
+
+    it("explicit resolverField argument overrides registration metadata", () => {
+      const qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport(), undefined, "explicitResolver");
+      expect(qb["compileGraphQL"]()).toContain("explicitResolver(first: 100)");
+    });
+
+    it("fails loud when neither registration nor caller supplies resolverField", () => {
+      resetQueryBuilderRegistry();
+      registerQueryBuilder("MockEntity", factory);
+      expect(() => createQueryBuilder<MockEntity>("MockEntity", createMockTransport()))
+        .toThrow("No resolverField for entity: 'MockEntity'");
+    });
+
+    it("registerQueryBuilder validates entityName / resolverField", () => {
+      expect(() => registerQueryBuilder("  ", factory)).toThrow(/entityName/);
+      expect(() => registerQueryBuilder("X", factory, "  ")).toThrow(/resolverField/);
     });
   });
 });

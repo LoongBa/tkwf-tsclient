@@ -87,6 +87,28 @@ interface GeneratedInterface {
 }
 
 /**
+ * 渲染 TS 类型（S1 审核 MAJOR-2）：完整保留 GraphQL 两层可空性。
+ * - 列表外层可空 → `Array<T> | null`
+ * - 列表元素可空（缺 listElemNonNull 的 `[T]`）→ `Array<T | null>`
+ * - 两者组合 → `Array<T | null> | null`
+ */
+function renderTsTypeValue(
+  resolved: string,
+  isList: boolean,
+  isNonNull: boolean,
+  listElemNonNull: boolean | undefined,
+): string {
+  let type: string;
+  if (isList) {
+    const elem = listElemNonNull ? resolved : `${resolved} | null`;
+    type = `Array<${elem}>`;
+  } else {
+    type = resolved;
+  }
+  return isNonNull ? type : `${type} | null`;
+}
+
+/**
  * 复刻旧 gen-ts-client 的可达类型生成规则（BFS）：
  * - 标量过滤输入 → OperationFilterInput<T> 别名
  * - *EnumOperationFilterInput → EnumOperationFilterInput<string>
@@ -181,11 +203,7 @@ function generateSchemaTypes(
     for (const f of fields) {
       const resolved = resolveType(f.gqlType, depth + 1);
       if (resolved) {
-        const tsType = f.isList
-          ? `Array<${resolved}>`
-          : f.isNonNull
-            ? resolved
-            : `${resolved} | null`;
+        const tsType = renderTsTypeValue(resolved, f.isList, f.isNonNull, f.listElemNonNull);
         bodyLines.push(`  ${f.name}: ${tsType};`);
       } else {
         bodyLines.push(`  ${f.name}: unknown;`);
@@ -252,11 +270,8 @@ function generateArgInterfaces(
     for (const a of op.args) {
       const resolved =
         scalarMap[a.gqlType] ?? (enumNames.has(a.gqlType) ? "string" : a.gqlType);
-      if (a.isList) {
-        bodyLines.push(`  ${a.name}?: Array<${resolved}>;`);
-      } else {
-        bodyLines.push(`  ${a.name}${a.isNonNull ? "" : "?"}: ${resolved};`);
-      }
+      const tsType = renderTsTypeValue(resolved, a.isList, a.isNonNull, a.listElemNonNull);
+      bodyLines.push(`  ${a.name}${a.isNonNull ? "" : "?"}: ${tsType};`);
     }
     bodyLines.push("}");
     argInterfaces.push({ argTypeName, body: bodyLines.join("\n") });
@@ -297,6 +312,10 @@ function renderEntityQueryBuilder(entity: IrQueryableEntity): string {
   const orderByFields = `export type ${entity.name}OrderByFields = OrderByFieldsOf<${entity.name}Fields>;`;
   const defaultFieldsList = entity.defaultFields.map((f) => `"${f}"`).join(", ");
 
+  if (!entity.resolverField || !entity.resolverField.trim()) {
+    throw new Error(`[tkwf-contract] 可查询实体 '${entity.name}' 缺少 resolverField → fail-loud。`);
+  }
+  // S1 审核 MAJOR-1: 显式传 IR resolverField（registry 元数据），运行期不再回落 deriveResolverField 启发式
   const qbClass = [
     `export class ${entity.name}QueryBuilder extends QueryBuilderBase<`,
     `  ${entity.name},`,
@@ -316,7 +335,7 @@ function renderEntityQueryBuilder(entity: IrQueryableEntity): string {
     `}`,
     ``,
     `registerQueryBuilder("${entity.name}", (transport, field, sessionKey) =>`,
-    `  new ${entity.name}QueryBuilder(transport, field, sessionKey));`,
+    `  new ${entity.name}QueryBuilder(transport, field, sessionKey), ${JSON.stringify(entity.resolverField)});`,
   ].join("\n");
 
   return [fieldsInterface, selectFields, orderByFields, qbClass].join("\n\n");

@@ -171,4 +171,35 @@ describe("tkwf-contract CLI (extract / emit / --check)", () => {
     writeFileSync(out, text + "\n// drifted\n", "utf8");
     await expect(runCli([...args, "--check"])).rejects.toThrow(/--check 失败/);
   });
+
+  it("S1 审核 MINOR-4: 选项白名单 / 重复 / 空值 / 必填缺失 fail-loud；--check 日志标注检查态", async () => {
+    const files = prepareCase("cli-options");
+    await expect(runCli(["emit", "--ir", files.ir, "--doc_out", files.doc])).rejects.toThrow(/不支持选项 --doc_out/);
+    await expect(runCli(["emit", "--ir", files.ir, "--ir", files.ir])).rejects.toThrow(/重复选项：--ir/);
+    await expect(runCli(["emit", "--ir", "   "])).rejects.toThrow(/缺少值/);
+    await expect(runCli(["emit", "--"])).rejects.toThrow(/非法选项/);
+    await expect(runCli(["error-codes", "--out", "x"])).rejects.toThrow(/缺少必填选项 --error-codes/);
+    await expect(runCli(["unknown-cmd"])).rejects.toThrow(/用法/);
+
+    const args = [
+      "extract",
+      "--schema", files.schema,
+      "--api-contract", files.apiContract,
+      "--error-codes", files.errorCodes,
+      "--config", files.config,
+      "--out", files.ir,
+    ];
+    await runCli(args);
+    logSpy.mockClear();
+    await runCli([...args, "--check"]);
+    const logs = logSpy.mock.calls.map((c) => String(c[0]));
+    expect(logs.some((l) => l.includes("IR OK (--check)"))).toBe(true);
+
+    await runCli(["emit", "--ir", files.ir, "--out", files.ts, "--doc-out", files.doc]);
+    logSpy.mockClear();
+    await runCli(["emit", "--ir", files.ir, "--out", files.ts, "--doc-out", files.doc, "--check"]);
+    const emitLogs = logSpy.mock.calls.map((c) => String(c[0]));
+    expect(emitLogs.some((l) => l.includes("TS client OK") && l.includes("(--check)"))).toBe(true);
+    expect(emitLogs.some((l) => l.includes("GraphQL_Api.md OK") && l.includes("(--check)"))).toBe(true);
+  });
 });

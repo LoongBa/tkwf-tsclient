@@ -86,12 +86,6 @@ export function createBooleanOps<TFields>(field: string, proxy: TFields): Boolea
 
 // ── 工具函数 ──
 
-/** 从实体名推导 GraphQL resolver 字段名（首字母小写）。 */
-export function deriveResolverField(entityName: string): string {
-  if (!entityName || entityName.length === 0) return "unknown";
-  return entityName[0].toLowerCase() + entityName.slice(1);
-}
-
 // ── QueryBuilder 注册表 ──
 
 /**
@@ -102,22 +96,37 @@ export function deriveResolverField(entityName: string): string {
 export type QueryBuilderFactory<TEntity = any, TFields = any, TOrderBy = any, TSelect = any> =
   (transport: Transport, field: string, sessionKey?: string, bearerToken?: string) => QueryBuilderBase<TEntity, TFields, TOrderBy, TSelect>;
 
-const queryBuilderRegistry = new Map<string, QueryBuilderFactory>();
+interface QueryBuilderRegistryEntry {
+  factory: QueryBuilderFactory;
+  resolverField?: string;
+}
 
-/** V4.9.20: 注册实体 QueryBuilder 工厂（由 codegen 在 domain-client.g.ts 调用）。重复注册会抛出警告。 */
-export function registerQueryBuilder(entityName: string, factory: QueryBuilderFactory): void {
+const queryBuilderRegistry = new Map<string, QueryBuilderRegistryEntry>();
+
+/**
+ * V4.9.20: 注册实体 QueryBuilder 工厂（由 codegen 在 domain-client.g.ts 调用）。
+ * v4.10.169 (S1 审核 MAJOR-1): 第三参 resolverField 来自 IR（Query 连接字段权威名）；
+ * 未提供时 createQueryBuilder 必须由调用方显式传 resolverField，不再回落 camelCase 启发式。
+ */
+export function registerQueryBuilder(entityName: string, factory: QueryBuilderFactory, resolverField?: string): void {
+  if (!entityName || !entityName.trim()) {
+    throw new Error("[QueryBuilder] registerQueryBuilder entityName must be non-empty.");
+  }
+  if (resolverField !== undefined && (typeof resolverField !== "string" || !resolverField.trim())) {
+    throw new Error(`[QueryBuilder] registerQueryBuilder('${entityName}') resolverField must be a non-empty string when provided.`);
+  }
   if (queryBuilderRegistry.has(entityName)) {
     console.warn(`[QueryBuilder] Duplicate registration for entity '${entityName}'. The previous factory will be overwritten.`);
   }
-  queryBuilderRegistry.set(entityName, factory);
+  queryBuilderRegistry.set(entityName, { factory, resolverField });
 }
 
 /** 获取已注册的 QueryBuilder 工厂。 */
 export function getQueryBuilderFactory(entityName: string): QueryBuilderFactory | undefined {
-  return queryBuilderRegistry.get(entityName);
+  return queryBuilderRegistry.get(entityName)?.factory;
 }
 
-/** 创建实体 QueryBuilder（resolverField 由实体名推导，可覆盖）。 */
+/** 创建实体 QueryBuilder（resolverField 显式传入或来自 codegen 注册元数据；禁止启发式推导）。 */
 export function createQueryBuilder<TEntity = any>(
   entityName: string,
   transport: Transport,
@@ -126,12 +135,17 @@ export function createQueryBuilder<TEntity = any>(
   /** V1.0.12: JWT 会话 Bearer 凭据（M6）。 */
   bearerToken?: string,
 ): QueryBuilderBase<TEntity, any, any, any> {
-  const field = resolverField ?? deriveResolverField(entityName);
-  const factory = queryBuilderRegistry.get(entityName);
-  if (!factory) {
+  const entry = queryBuilderRegistry.get(entityName);
+  if (!entry) {
     throw new Error(`No QueryBuilder registered for entity: '${entityName}'. Run codegen first.`);
   }
-  return factory(transport, field, sessionKey, bearerToken) as QueryBuilderBase<TEntity, any, any, any>;
+  const field = resolverField ?? entry.resolverField;
+  if (!field) {
+    throw new Error(
+      `No resolverField for entity: '${entityName}'. Pass resolverField explicitly or regenerate codegen (registerQueryBuilder(entity, factory, resolverField)).`,
+    );
+  }
+  return entry.factory(transport, field, sessionKey, bearerToken) as QueryBuilderBase<TEntity, any, any, any>;
 }
 
 /** 重置注册表（仅测试使用）。 */

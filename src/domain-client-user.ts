@@ -76,8 +76,8 @@ export interface DomainClientUserOptions {
   variableTypesMap?: Record<string, Record<string, string>>;
   /**
    * Map of GraphQL field names to their authoritative operation kind ('query' | 'mutation').
-   * V1.0.11（G16 根治）：codegen 产物（消费端 ts-client.g.ts `operationKinds`，由 schema 根类型
-   * 权威判定生成，见 schema-parser.buildOperationKinds）。判定优先级最高——命中即直接决定操作类型，
+   * V1.0.11（G16 根治）：codegen 产物（消费端 ts-client.g.ts `operationKinds`，由契约 IR
+   * operations[].kind 权威判定生成，见 tkwf-contract emit）。判定优先级最高——命中即直接决定操作类型，
    * 不再走前缀启发式。与 selectionMap/variableTypesMap 同源同代。
    */
   operationKinds?: Readonly<Record<string, "query" | "mutation">>;

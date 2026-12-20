@@ -50,14 +50,31 @@ describe("S1.3 TS client emitter (IR only)", () => {
       'paymentLog: { first: "Int", after: "String", where: "PaymentLogFilterInput", order: "[PaymentLogSortInput!]" },',
     );
 
-    // 输入列表字段修正（旧生成器误渲染为 T | null）：and/or → Array<T>
-    expect(ts).toContain("and: Array<PaymentLogFilterInput>;");
-    expect(ts).toContain("or: Array<PaymentLogFilterInput>;");
+    // 输入列表字段（S1 MAJOR-2 修正：外层可空 + 元素非空 → Array<T> | null）
+    expect(ts).toContain("and: Array<PaymentLogFilterInput> | null;");
+    expect(ts).toContain("or: Array<PaymentLogFilterInput> | null;");
 
     // QueryBuilder 来自 IR（resolverField/defaultFields/fields）
     expect(ts).toContain("export interface PaymentLogFields {");
     expect(ts).toContain('return ["id", "amount", "paymentTime", "status", "remark", "tags"];');
     expect(ts).toContain('registerQueryBuilder("PaymentLog"');
+
+    // S1 审核 MAJOR-1: resolverField 显式来自 IR（非常规名 getChannelConfigs ≠ camelCase(ChannelConfig)）
+    expect(ts).toContain("export interface ChannelConfigService {");
+    expect(ts).toContain("getChannelConfigs(args?: GetChannelConfigsArgs): ChainablePromise<ChannelConfigConnection>;");
+    expect(ts).toContain('registerQueryBuilder("ChannelConfig", (transport, field, sessionKey) =>');
+    expect(ts).toContain('  new ChannelConfigQueryBuilder(transport, field, sessionKey), "getChannelConfigs");');
+
+    // S1 审核 MAJOR-2: 列表两层可空性完整渲染（外层 | null / 元素 | null）
+    expect(ts).toContain("export interface ChannelConfig {");
+    expect(ts).toContain("  labels: Array<string | null> | null;");
+    expect(ts).toContain("  tags: Array<string>;");
+    expect(ts).toContain("  notes: Array<string> | null;");
+    expect(ts).toContain("  regions: Array<string | null>;");
+    expect(ts).toContain("export interface GetChannelConfigsArgs {");
+    expect(ts).toContain("  names?: Array<string | null> | null;");
+    expect(ts).toContain("  labels?: Array<string> | null;");
+    expect(ts).toContain("  ids: Array<number>;");
   });
 
   it("is deterministic (no timestamps or environment-dependent output)", async () => {
@@ -112,6 +129,10 @@ describe("S1.3 TS client emitter (IR only)", () => {
     const noFields = structuredClone(ir);
     noFields.queryableEntities[0].fields = [];
     expect(() => renderTsClient(noFields)).toThrow(/fields 为空/);
+
+    const noResolver = structuredClone(ir);
+    noResolver.queryableEntities.find((e) => e.name === "ChannelConfig")!.resolverField = " ";
+    expect(() => renderTsClient(noResolver)).toThrow(/resolverField/);
   });
 
   it("renders negative DTO/status gaps from exposureStatus", async () => {

@@ -1,7 +1,7 @@
 // V1.0.6: schema-parser 单元测试
 
 import { describe, it, expect } from "vitest";
-import { parseGraphQLSchema, buildVariableTypesMap, buildOperationKinds } from "./schema-parser";
+import { parseGraphQLSchema } from "./schema-parser";
 
 describe("parseGraphQLSchema", () => {
   // 1. 基础解析
@@ -162,125 +162,26 @@ describe("parseGraphQLSchema", () => {
   });
 });
 
-describe("buildVariableTypesMap", () => {
-  // 1. 完整 schema：非空 input 对象 + 4 种列表可空性组合（M6 全覆盖）
-  it("构建操作→变量→GraphQL 类型映射（含 4 种列表组合）", async () => {
+describe("listElemNonNull (S1 审核 MAJOR-2)", () => {
+  it("解析参数与字段的列表元素非空标志", async () => {
     const schema = `
       type Query {
-        rankings_Execute(request: GetRankingsReqDtoInput!): RankingsResult!
+        a(ids: [Int!]): [String!]!
+        b(codes: [Int]): [String]
       }
-      type Mutation {
-        batch(ids: [Int!]!, codes: [String], flags: [Boolean!], names: [String]!): Boolean
-      }
-      input GetRankingsReqDtoInput {
-        id: ID!
-      }
-      type RankingsResult { id: ID! }
-    `;
-    const parsed = await parseGraphQLSchema(schema);
-    const map = buildVariableTypesMap(parsed);
-    expect(map).toEqual({
-      rankings_Execute: { request: "GetRankingsReqDtoInput!" },
-      batch: {
-        ids: "[Int!]!",
-        codes: "[String]",
-        flags: "[Boolean!]",
-        names: "[String]!",
-      },
-    });
-  });
-
-  // 2. 无参数操作跳过
-  it("无参数操作不出现在返回对象中", async () => {
-    const schema = `
-      type Query {
-        ping: Boolean!
-      }
-    `;
-    const parsed = await parseGraphQLSchema(schema);
-    expect(buildVariableTypesMap(parsed)).toEqual({});
-  });
-
-  // 3. 可空标量参数
-  it("可空标量参数不加感叹号", async () => {
-    const schema = `
-      type Query {
-        list(page: Int): [String]
-      }
-    `;
-    const parsed = await parseGraphQLSchema(schema);
-    const map = buildVariableTypesMap(parsed);
-    expect(map.list).toEqual({ page: "Int" });
-  });
-
-  // 4. listElemNonNull 解析（M7）
-  it("解析列表元素非空标志 listElemNonNull", async () => {
-    const schema = `
-      type Query {
-        a(ids: [Int!]): Boolean
-        b(codes: [Int]): Boolean
+      type Holder {
+        fa: [String!]
+        fb: [String]
       }
     `;
     const parsed = await parseGraphQLSchema(schema);
     const [a, b] = parsed.operations;
     expect(a.args[0].listElemNonNull).toBe(true);
     expect(b.args[0].listElemNonNull).toBe(false);
-  });
-});
-
-describe("buildOperationKinds", () => {
-  // V1.0.11（G16 根治）：操作→类型单映射（M9）
-  it("构建操作→类型单映射（query/mutation 全字段，含 *_Execute query 字段）", async () => {
-    const schema = `
-      type Query {
-        removeBuddy_Execute(input: RemoveBuddyInput!): Boolean!
-        createTask_Execute(input: CreateTaskInput!): Boolean!
-        getUser(id: ID!): UserDto
-      }
-      type Mutation {
-        loginByPassword(userName: String!, password: String!): LoginPayload!
-        logout(broadcast: Boolean): Boolean!
-      }
-      type UserDto { id: ID! }
-      type LoginPayload { success: Boolean! }
-      input RemoveBuddyInput { buddyId: ID! }
-      input CreateTaskInput { name: String! }
-    `;
-    const parsed = await parseGraphQLSchema(schema);
-    const kinds = buildOperationKinds(parsed);
-    // 服务端 SG 把 *_Execute 判为 Query 根（非 mutation）——映射忠实反映 schema 权威判定
-    expect(kinds).toEqual({
-      removeBuddy_Execute: "query",
-      createTask_Execute: "query",
-      getUser: "query",
-      loginByPassword: "mutation",
-      logout: "mutation",
-    });
-  });
-
-  it("无 Query/Mutation 操作时返回空对象", async () => {
-    const schema = `
-      scalar JSON
-      directive @cost(weight: String) on FIELD_DEFINITION
-    `;
-    const parsed = await parseGraphQLSchema(schema);
-    expect(buildOperationKinds(parsed)).toEqual({});
-  });
-
-  it("query 与 mutation 同名不冲突（各自根类型归属）", async () => {
-    const schema = `
-      type Query {
-        status: String!
-      }
-      type Mutation {
-        createOrder(input: CreateOrderInput!): Boolean!
-      }
-      input CreateOrderInput { id: ID! }
-    `;
-    const parsed = await parseGraphQLSchema(schema);
-    expect(buildOperationKinds(parsed)).toEqual({
-      status: "query",
-      createOrder: "mutation",
-    });
+    const fields = parsed.types.find((t) => t.name === "Holder")!.fields;
+    const fa = fields.find((f) => f.name === "fa")!;
+    const fb = fields.find((f) => f.name === "fb")!;
+    expect(fa.listElemNonNull).toBe(true);
+    expect(fb.listElemNonNull).toBeUndefined();
   });
 });

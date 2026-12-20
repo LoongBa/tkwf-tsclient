@@ -18,6 +18,9 @@ interface Behavior {
   methods: Record<string, { args: string; ret: string }>;
   qb: Record<string, string[]>;
   interfaceNames: string[];
+  /** G6 maps（S1 审核：全量对拍） */
+  kinds: Record<string, "query" | "mutation">;
+  variableTypes: Record<string, Record<string, string>>;
 }
 
 function parseBehavior(source: string): Behavior {
@@ -69,7 +72,37 @@ function parseBehavior(source: string): Behavior {
     if (!im[1].endsWith("Service")) interfaceNames.push(im[1]);
   }
 
-  return { ops, selection, methods, qb, interfaceNames };
+  return { ops, selection, methods, qb, interfaceNames, kinds: {}, variableTypes: {} };
+}
+
+/** S1 审核：解析全量 operationKinds / operationVariableTypes（缺失某块即抛，不用空对象掩盖）。 */
+function parseG6Maps(source: string): {
+  kinds: Record<string, "query" | "mutation">;
+  variableTypes: Record<string, Record<string, string>>;
+} {
+  const kindsBlock = source.match(
+    /export const operationKinds:[^=]+= \{([\s\S]*?)\n\} as const;/,
+  );
+  if (!kindsBlock) throw new Error("operationKinds block missing");
+  const kinds: Record<string, "query" | "mutation"> = {};
+  for (const line of kindsBlock[1].split(/\r?\n/)) {
+    const m = line.match(/^\s+(\w+): "(query|mutation)",$/);
+    if (m) kinds[m[1]] = m[2] as "query" | "mutation";
+  }
+
+  const varsBlock = source.match(
+    /export const operationVariableTypes:[^=]+= \{([\s\S]*?)\n\} as const;/,
+  );
+  if (!varsBlock) throw new Error("operationVariableTypes block missing");
+  const variableTypes: Record<string, Record<string, string>> = {};
+  for (const line of varsBlock[1].split(/\r?\n/)) {
+    const m = line.match(/^\s+(\w+): \{(.*)\},$/);
+    if (!m) continue;
+    const vars: Record<string, string> = {};
+    for (const pair of m[2].matchAll(/(\w+): "([^"]*)"/g)) vars[pair[1]] = pair[2];
+    variableTypes[m[1]] = vars;
+  }
+  return { kinds, variableTypes };
 }
 
 /** 返回 legacy → modern 的行为差异（只报告 legacy 侧缺失/变化；modern 新增 export 允许）。 */
@@ -170,5 +203,49 @@ describe("S1.4 parity guardrail (legacy ts-client.g.ts vs IR output)", () => {
 
     const badQb = parseBehavior(ts.replace('return ["id", "amount", "paymentTime", "status", "remark", "tags"];', 'return ["id"];'));
     expect(behaviorDiff(legacy, badQb).some((d) => d.startsWith("query builder defaultFields changed: PaymentLog"))).toBe(true);
+  });
+
+  it("G6 operationKinds/operationVariableTypes 全量对拍（每操作 kind + 变量类型，含新非常规 resolverField 操作）", async () => {
+    const { ir, ts } = await buildModernTs();
+    const g6 = parseG6Maps(ts);
+
+    const expectedKinds: Record<string, "query" | "mutation"> = {
+      getChannelConfigs: "query",
+      listPaymentLogs: "query",
+      loginByPassword: "mutation",
+      paymentLog: "query",
+      ping: "query",
+      risky: "mutation",
+    };
+    const expectedVariableTypes: Record<string, Record<string, string>> = {
+      getChannelConfigs: {
+        names: "[String]",
+        labels: "[String!]",
+        ids: "[Long!]!",
+        where: "ChannelConfigFilterInput",
+      },
+      listPaymentLogs: { where: "PaymentLogFilterInput" },
+      loginByPassword: { userName: "String!", password: "String!" },
+      paymentLog: {
+        first: "Int",
+        after: "String",
+        where: "PaymentLogFilterInput",
+        order: "[PaymentLogSortInput!]",
+      },
+      ping: {},
+      risky: { input: "RiskyInput" },
+    };
+    expect(g6.kinds).toEqual(expectedKinds);
+    expect(g6.variableTypes).toEqual(expectedVariableTypes);
+
+    // 与 IR 逐操作全量一致（不遗漏任何操作）
+    const irKinds: Record<string, "query" | "mutation"> = {};
+    const irVariableTypes: Record<string, Record<string, string>> = {};
+    for (const op of ir.operations) {
+      irKinds[op.field] = op.kind;
+      irVariableTypes[op.field] = { ...op.variableTypes };
+    }
+    expect(g6.kinds).toEqual(irKinds);
+    expect(g6.variableTypes).toEqual(irVariableTypes);
   });
 });

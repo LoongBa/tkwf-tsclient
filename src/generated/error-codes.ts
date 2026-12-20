@@ -22,7 +22,7 @@ export const ErrorCodes = {
 
 export type ErrorCode = (typeof ErrorCodes)[keyof typeof ErrorCodes];
 
-/** Maps server-side error codes to canonical ErrorCode */
+/** Maps server-side error codes to canonical ErrorCode（clientOnly 码不映射，如 NETWORK_ERROR） */
 export const SERVER_CODE_MAP: Record<string, ErrorCode> = {
   AUTH_REQUIRED: ErrorCodes.AuthRequired,
   AUTH_FAILED: ErrorCodes.AuthFailed,
@@ -32,7 +32,6 @@ export const SERVER_CODE_MAP: Record<string, ErrorCode> = {
   CONFLICT: ErrorCodes.Conflict,
   DOMAIN_ERROR: ErrorCodes.DomainError,
   INTERNAL_ERROR: ErrorCodes.InternalError,
-  NETWORK_ERROR: ErrorCodes.NetworkError,
   DOMAIN_INIT_ERROR: ErrorCodes.DomainInitError,
   SYSTEM_SETUP_REQUIRED: ErrorCodes.SystemSetupRequired,
   INFRASTRUCTURE_OFFLINE: ErrorCodes.InfrastructureOffline,
