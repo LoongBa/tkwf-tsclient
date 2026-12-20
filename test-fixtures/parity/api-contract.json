@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "sourceHash": "sha256:parity",
+  "domain": "merchant",
+  "controllers": [
+    { "name": "SystemController", "methods": [ { "name": "Ping", "graphqlField": "ping", "isExposed": true, "apiType": "Query", "restMethod": "GET", "restRoute": "/ping", "moduleKey": "", "moduleDefaultPrefix": "", "parameterBindings": [] } ] },
+    { "name": "PaymentLogQueryController", "methods": [
+      { "name": "PaymentLog", "graphqlField": "paymentLog", "isExposed": true, "apiType": "Query", "restMethod": "", "restRoute": "", "moduleKey": "", "moduleDefaultPrefix": "", "parameterBindings": [] },
+      { "name": "ListPaymentLogs", "graphqlField": "listPaymentLogs", "isExposed": true, "apiType": "Query", "restMethod": "", "restRoute": "", "moduleKey": "", "moduleDefaultPrefix": "", "parameterBindings": [] }
+    ] },
+    { "name": "AuthController", "methods": [
+      { "name": "LoginByPassword", "graphqlField": "loginByPassword", "isExposed": true, "apiType": "Mutation", "restMethod": "POST", "restRoute": "/auth/login", "moduleKey": "", "moduleDefaultPrefix": "", "parameterBindings": [] },
+      { "name": "Risky", "graphqlField": "risky", "isExposed": true, "apiType": "Mutation", "restMethod": "", "restRoute": "", "moduleKey": "", "moduleDefaultPrefix": "", "parameterBindings": [] }
+    ] }
+  ]
+}

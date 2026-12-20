@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "exposureStatus": { "risky": "partial" },
+  "doc": {
+    "domainName": "Parity Merchant",
+    "ignoredFields": ["isFromPersistentSource", "toDto"],
+    "descriptions": { "ping": "健康检查" },
+    "pageMapping": { "/payment-logs": ["paymentLog", "listPaymentLogs"] },
+    "blockingPages": { "risky": "/payment-logs" }
+  }
+}

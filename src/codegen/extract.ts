@@ -86,12 +86,33 @@ export interface IrErrorCode {
   defaultHandling: string;
 }
 
+export interface CodegenDocConfig {
+  /** 文档标题中的业务域名称（默认取 IR domain 或 "GraphQL"） */
+  domainName?: string;
+  /** DTO 展开与速查表忽略的字段名（默认 ["isFromPersistentSource", "toDto"]） */
+  ignoredFields?: string[];
+  /** 页面路由 → 使用操作（文档第五章） */
+  pageMapping?: Record<string, string[]>;
+  /** 缺口表阻塞页面：操作名 → 路由 */
+  blockingPages?: Record<string, string>;
+  /** 操作说明覆盖：操作名 → 说明文字 */
+  descriptions?: Record<string, string>;
+}
+
+export type IrExposureStatus = "exposed" | "unexposed" | "missing" | "partial";
+
 export interface ContractIR {
   irSchemaVersion: 1;
   schemaVersion: number;
   contractHash: string;
   schemaHash: string;
   domain?: string;
+  /** 标量 → TS 类型覆盖（消费方 config.scalars；emitter 在默认映射之上合并） */
+  scalars?: Record<string, string>;
+  /** 文档渲染配置（消费方 config.doc；进入 IR 以保持 emitter 只读 IR） */
+  doc?: CodegenDocConfig;
+  /** 暴露状态清单（消费方 config.exposureStatus；供文档缺口表使用） */
+  exposureStatus?: Record<string, IrExposureStatus>;
   operations: IrOperation[];
   types: IrType[];
   enums: IrEnum[];
@@ -138,12 +159,15 @@ export interface ErrorCodesLike {
 }
 
 export interface CodegenConfigLike {
-  exposureStatus?: Record<string, "exposed" | "unexposed" | "missing" | "partial">;
+  schemaVersion?: number;
+  exposureStatus?: Record<string, IrExposureStatus>;
   /** 服务分组显式覆盖（operation field → 服务基名，如 "Auth" / "PaymentLog"） */
   groupOverrides?: Record<string, string>;
   scalars?: Record<string, string>;
   /** 消费方开放业务码显式清单（P5/M5；不自动扫描服务端） */
   errorCodes?: string[];
+  /** GraphQL_Api.md 文档渲染配置（随 IR 持久化，发射器只读 IR） */
+  doc?: CodegenDocConfig;
 }
 
 export interface ExtractContractOptions {
@@ -293,6 +317,90 @@ function buildQueryableEntities(
   return entities;
 }
 
+function sortedRecord<T>(record: Record<string, T>): Record<string, T> {
+  const out: Record<string, T> = {};
+  for (const key of Object.keys(record).sort()) out[key] = record[key];
+  return out;
+}
+
+function normalizeScalars(scalars: unknown): Record<string, string> | undefined {
+  if (scalars === undefined) return undefined;
+  if (scalars === null || typeof scalars !== "object" || Array.isArray(scalars)) {
+    throw new Error("[tkwf-contract] config.scalars 必须是 标量名 → TS 类型 的对象。");
+  }
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(scalars as Record<string, unknown>)) {
+    if (typeof value !== "string" || !value.trim()) {
+      throw new Error(`[tkwf-contract] config.scalars['${key}'] 必须是非空 TS 类型字符串。`);
+    }
+    out[key] = value;
+  }
+  return sortedRecord(out);
+}
+
+function normalizeDocConfig(doc: unknown): CodegenDocConfig | undefined {
+  if (doc === undefined) return undefined;
+  if (doc === null || typeof doc !== "object" || Array.isArray(doc)) {
+    throw new Error("[tkwf-contract] config.doc 必须是对象。");
+  }
+  const raw = doc as Record<string, unknown>;
+  const out: CodegenDocConfig = {};
+
+  if (raw.domainName !== undefined) {
+    if (typeof raw.domainName !== "string" || !raw.domainName.trim()) {
+      throw new Error("[tkwf-contract] config.doc.domainName 必须是非空字符串。");
+    }
+    out.domainName = raw.domainName;
+  }
+  if (raw.ignoredFields !== undefined) {
+    if (!Array.isArray(raw.ignoredFields) || raw.ignoredFields.some((f) => typeof f !== "string" || !f.trim())) {
+      throw new Error("[tkwf-contract] config.doc.ignoredFields 必须是非空字符串数组。");
+    }
+    out.ignoredFields = [...(raw.ignoredFields as string[])];
+  }
+  if (raw.pageMapping !== undefined) {
+    if (raw.pageMapping === null || typeof raw.pageMapping !== "object" || Array.isArray(raw.pageMapping)) {
+      throw new Error("[tkwf-contract] config.doc.pageMapping 必须是 路由 → 操作数组 的对象。");
+    }
+    const pageMapping: Record<string, string[]> = {};
+    for (const [route, ops] of Object.entries(raw.pageMapping as Record<string, unknown>)) {
+      if (!route.trim()) throw new Error("[tkwf-contract] config.doc.pageMapping 存在空白路由键。");
+      if (!Array.isArray(ops) || ops.some((o) => typeof o !== "string" || !o.trim())) {
+        throw new Error(`[tkwf-contract] config.doc.pageMapping['${route}'] 必须是非空字符串数组。`);
+      }
+      pageMapping[route] = [...(ops as string[])];
+    }
+    out.pageMapping = pageMapping;
+  }
+  if (raw.blockingPages !== undefined) {
+    if (raw.blockingPages === null || typeof raw.blockingPages !== "object" || Array.isArray(raw.blockingPages)) {
+      throw new Error("[tkwf-contract] config.doc.blockingPages 必须是 操作名 → 路由 的对象。");
+    }
+    const blockingPages: Record<string, string> = {};
+    for (const [opName, route] of Object.entries(raw.blockingPages as Record<string, unknown>)) {
+      if (typeof route !== "string" || !route.trim()) {
+        throw new Error(`[tkwf-contract] config.doc.blockingPages['${opName}'] 必须是非空字符串。`);
+      }
+      blockingPages[opName] = route;
+    }
+    out.blockingPages = sortedRecord(blockingPages);
+  }
+  if (raw.descriptions !== undefined) {
+    if (raw.descriptions === null || typeof raw.descriptions !== "object" || Array.isArray(raw.descriptions)) {
+      throw new Error("[tkwf-contract] config.doc.descriptions 必须是 操作名 → 说明 的对象。");
+    }
+    const descriptions: Record<string, string> = {};
+    for (const [opName, desc] of Object.entries(raw.descriptions as Record<string, unknown>)) {
+      if (typeof desc !== "string") {
+        throw new Error(`[tkwf-contract] config.doc.descriptions['${opName}'] 必须是字符串。`);
+      }
+      descriptions[opName] = desc;
+    }
+    out.descriptions = sortedRecord(descriptions);
+  }
+  return out;
+}
+
 /**
  * 抽取语言无关契约 IR。
  * 缺文件由调用方负责；此处「字段值缺失/空白」硬失败（P7），不做启发式回退。
@@ -305,6 +413,9 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
   }
   if (!errorCodes || !Array.isArray(errorCodes.codes) || errorCodes.codes.length === 0) {
     throw new Error("[tkwf-contract] error-codes.json 为空或缺少 codes。");
+  }
+  if (config.schemaVersion !== undefined && config.schemaVersion !== 1) {
+    throw new Error(`[tkwf-contract] 不支持的 config.schemaVersion：${String(config.schemaVersion)}（仅支持 1）。`);
   }
 
   // 1. 构建权威服务分组映射（controller.Name / config.groupOverrides 显式覆盖）
@@ -334,6 +445,14 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
 
   const exposure = config.exposureStatus ?? {};
   const groupOverrides = config.groupOverrides ?? {};
+  for (const [field, serviceName] of Object.entries(groupOverrides)) {
+    if (typeof serviceName !== "string" || !serviceName.trim()) {
+      throw new Error(`[tkwf-contract] groupOverrides['${field}'] 服务分组名称为空 → fail-loud。`);
+    }
+  }
+  const scalars = normalizeScalars(config.scalars);
+  const doc = normalizeDocConfig(config.doc);
+  const exposureStatus = Object.keys(exposure).length > 0 ? sortedRecord(exposure) : undefined;
   const operations: IrOperation[] = [];
   for (const op of parsed.operations) {
     if (exposure[op.name] === "unexposed") continue;
@@ -457,6 +576,9 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
     contractHash,
     schemaHash,
     ...(((options.domain ?? apiContract.domain) != null) ? { domain: options.domain ?? apiContract.domain } : {}),
+    ...(scalars ? { scalars } : {}),
+    ...(doc ? { doc } : {}),
+    ...(exposureStatus ? { exposureStatus } : {}),
     operations,
     types,
     enums,

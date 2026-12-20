@@ -1,12 +1,20 @@
 #!/usr/bin/env node
-// v4.10.169 (ADR150 / S1): tkwf-contract CLI —— 契约抽取 + 漂移门禁
+// v4.10.169 (ADR150 / S1): tkwf-contract CLI —— 契约抽取 + 发射 + 漂移门禁
 // 用法：
 //   tkwf-contract extract --schema <file> --api-contract <file> --error-codes <file> \
 //     [--config <file>] [--domain <name>] --out <file> [--check]
+//   tkwf-contract emit --ir <contract.ir.json> [--out <ts-client.g.ts>] [--doc-out <GraphQL_Api.md>] [--check]
 //   tkwf-contract error-codes --error-codes <file> --out <file> [--check]
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { extractContractIR, renderTsErrorCodes } from "../codegen/index.js";
+import { fileURLToPath } from "node:url";
+import {
+  extractContractIR,
+  renderTsErrorCodes,
+  renderTsClient,
+  renderGraphQLApiDoc,
+  type ContractIR,
+} from "../codegen/index.js";
 
 function parseOptions(args: string[]): Map<string, string | boolean> {
   const out = new Map<string, string | boolean>();
@@ -80,6 +88,31 @@ async function runExtract(args: string[]): Promise<void> {
   console.log(`[tkwf-contract] IR OK: ${ir.operations.length} operations, ${ir.types.length} types, ${ir.enums.length} enums, ${ir.queryableEntities.length} queryable entities → ${outPath}`);
 }
 
+function runEmit(args: string[]): void {
+  const opts = parseOptions(args);
+  const irPath = resolve(requireOption(opts, "ir"));
+  const outOpt = opts.get("out");
+  const docOutOpt = opts.get("doc-out");
+  const hasOut = typeof outOpt === "string" && outOpt.trim().length > 0;
+  const hasDocOut = typeof docOutOpt === "string" && docOutOpt.trim().length > 0;
+  if (!hasOut && !hasDocOut) {
+    throw new Error("[tkwf-contract] emit 至少需要 --out 或 --doc-out 之一。");
+  }
+  const ir = readJson(irPath, "contract.ir") as ContractIR;
+  const check = opts.get("check") === true;
+
+  if (hasOut) {
+    const outPath = resolve(outOpt as string);
+    writeOutput(outPath, renderTsClient(ir), check);
+    console.log(`[tkwf-contract] TS client OK: ${ir.operations.length} operations → ${outPath}${check ? " (--check)" : ""}`);
+  }
+  if (hasDocOut) {
+    const docOutPath = resolve(docOutOpt as string);
+    writeOutput(docOutPath, renderGraphQLApiDoc(ir), check);
+    console.log(`[tkwf-contract] GraphQL_Api.md OK → ${docOutPath}${check ? " (--check)" : ""}`);
+  }
+}
+
 function runErrorCodes(args: string[]): void {
   const opts = parseOptions(args);
   const errorCodesPath = resolve(requireOption(opts, "error-codes"));
@@ -90,18 +123,37 @@ function runErrorCodes(args: string[]): void {
   console.log(`[tkwf-contract] TS error-codes OK → ${outPath}`);
 }
 
-async function main(): Promise<void> {
-  const [command, ...rest] = process.argv.slice(2);
+export async function runCli(argv: string[]): Promise<void> {
+  const [command, ...rest] = argv;
   if (command === "extract") {
     await runExtract(rest);
+  } else if (command === "emit") {
+    runEmit(rest);
   } else if (command === "error-codes") {
     runErrorCodes(rest);
   } else {
-    throw new Error("用法: tkwf-contract <extract|error-codes> ...");
+    throw new Error("用法: tkwf-contract <extract|emit|error-codes> ...");
   }
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exit(1);
-});
+function canonicalPath(path: string): string {
+  let real = path;
+  try {
+    real = realpathSync(path);
+  } catch {
+    real = resolve(path);
+  }
+  const normalized = real.replace(/\\/g, "/");
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+// 通过 node_modules 链接（junction/symlink）调用时 argv[1] 与 import.meta.url 规范路径可能不同
+const isDirectRun =
+  process.argv[1] !== undefined &&
+  canonicalPath(process.argv[1]) === canonicalPath(fileURLToPath(import.meta.url));
+if (isDirectRun) {
+  runCli(process.argv.slice(2)).catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}

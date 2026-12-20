@@ -16,5 +16,10 @@ export { extractContractIR, renderTsErrorCodes, canonicalJson } from "./extract.
 export type {
   ContractIR, IrOperation, IrArg, IrRest, IrType, IrField, IrEnum,
   IrQueryableEntity, IrQueryableEntityField, IrErrorCode,
-  ApiContractLike, ErrorCodesLike, CodegenConfigLike, ExtractContractOptions,
+  ApiContractLike, ErrorCodesLike, CodegenConfigLike, CodegenDocConfig,
+  IrExposureStatus, ExtractContractOptions,
 } from "./extract.js";
+
+// v4.10.169 (ADR150 / S1.3): IR → 客户端产物 emitter（TS + 契约文档；只消费 IR）
+export { renderTsClient } from "./emit-ts.js";
+export { renderGraphQLApiDoc } from "./emit-doc.js";

@@ -1,4 +1,6 @@
 import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { extractContractIR, renderTsErrorCodes, canonicalJson } from "./extract";
 
 const SCHEMA = `
@@ -125,6 +127,46 @@ describe("S1 shared contract extractor (ADR150)", () => {
     expect(a.contractHash).toBe(b.contractHash);
     const c = await extractContractIR({ schemaText: SCHEMA + "\n# comment", apiContract: API_CONTRACT, errorCodes: ERROR_CODES, config: cfg });
     expect(c.contractHash).not.toBe(a.contractHash);
+  });
+
+  it("persists doc/scalars config in IR and config drift changes contractHash", async () => {
+    const baseConfig = { groupOverrides: { ping: "Auth", risky: "Auth" } };
+    const withDoc = {
+      ...baseConfig,
+      scalars: { Decimal: "string" },
+      doc: {
+        domainName: "Demo Merchant",
+        ignoredFields: ["toDto"],
+        pageMapping: { "/home": ["ping"] },
+        blockingPages: { risky: "/home" },
+        descriptions: { ping: "health" },
+      },
+    };
+    const a = await extractContractIR({ schemaText: SCHEMA, apiContract: API_CONTRACT, errorCodes: ERROR_CODES, config: baseConfig });
+    const b = await extractContractIR({ schemaText: SCHEMA, apiContract: API_CONTRACT, errorCodes: ERROR_CODES, config: withDoc });
+    expect(b.scalars).toEqual({ Decimal: "string" });
+    expect(b.doc?.domainName).toBe("Demo Merchant");
+    expect(b.doc?.pageMapping).toEqual({ "/home": ["ping"] });
+    expect(b.doc?.blockingPages).toEqual({ risky: "/home" });
+    expect(b.contractHash).not.toBe(a.contractHash);
+
+    await expect(extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: API_CONTRACT,
+      errorCodes: ERROR_CODES,
+      config: { groupOverrides: { ping: "Auth", risky: "Auth" }, doc: { pageMapping: { "/x": [""] } } },
+    })).rejects.toThrow(/pageMapping/);
+  });
+
+  it("src/generated/error-codes.ts is the generated artifact from contracts/error-codes.json", () => {
+    const source = JSON.parse(
+      readFileSync(fileURLToPath(new URL("../../contracts/error-codes.json", import.meta.url)), "utf8"),
+    );
+    const generated = readFileSync(
+      fileURLToPath(new URL("../generated/error-codes.ts", import.meta.url)),
+      "utf8",
+    );
+    expect(generated).toBe(renderTsErrorCodes(source));
   });
 
   it("renderTsErrorCodes generates single-source constants", () => {

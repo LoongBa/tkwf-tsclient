@@ -1,0 +1,105 @@
+type Query {
+  ping: Boolean!
+  paymentLog(
+    first: Int
+    after: String
+    where: PaymentLogFilterInput
+    order: [PaymentLogSortInput!]
+  ): PaymentLogConnection
+  listPaymentLogs(where: PaymentLogFilterInput): [PaymentLog!]!
+}
+
+type Mutation {
+  loginByPassword(userName: String!, password: String!): LoginPayload!
+  risky(input: RiskyInput): Boolean
+}
+
+type LoginPayload {
+  success: Boolean!
+  userName: String
+  sessionKey: String
+  isFromPersistentSource: Boolean
+}
+
+input RiskyInput {
+  note: String
+  count: Int
+  payload: NestedInput
+}
+
+input NestedInput {
+  flag: Boolean!
+}
+
+type PaymentLog {
+  id: Long!
+  amount: Decimal!
+  paymentTime: DateTime!
+  status: PaymentLogStatus!
+  remark: String
+  tags: [String!]
+  paymentUser: MerchantUserInfo
+}
+
+type MerchantUserInfo {
+  userName: String!
+  isLocked: Boolean!
+}
+
+enum PaymentLogStatus {
+  PENDING
+  PAID
+}
+
+input PaymentLogFilterInput {
+  and: [PaymentLogFilterInput!]
+  or: [PaymentLogFilterInput!]
+  id: LongOperationFilterInput
+  amount: DecimalOperationFilterInput
+  paymentTime: DateTimeOperationFilterInput
+  status: PaymentLogStatusEnumOperationFilterInput
+  remark: StringOperationFilterInput
+}
+
+input PaymentLogSortInput {
+  id: SortEnumType
+}
+
+input LongOperationFilterInput {
+  eq: Long
+}
+
+input DecimalOperationFilterInput {
+  eq: Decimal
+}
+
+input DateTimeOperationFilterInput {
+  eq: DateTime
+}
+
+input PaymentLogStatusEnumOperationFilterInput {
+  eq: PaymentLogStatus
+}
+
+input StringOperationFilterInput {
+  eq: String
+}
+
+input SortEnumType {
+  id: String
+}
+
+type PaymentLogConnection {
+  nodes: [PaymentLog!]!
+  edges: [PaymentLogEdge!]!
+  totalCount: Int!
+}
+
+type PaymentLogEdge {
+  node: PaymentLog!
+  cursor: String
+}
+
+scalar Long
+scalar Decimal
+scalar DateTime

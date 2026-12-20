@@ -1,0 +1,481 @@
+// v4.10.169 (ADR150 / S1.3): IR → ts-client.g.ts emitter
+// 只消费 contract.ir.json，不再解析 schema、不再推导分组/默认字段/selection（P2 单一事实源）。
+import type {
+  ContractIR,
+  IrOperation,
+  IrQueryableEntity,
+  IrQueryableEntityField,
+  IrType,
+} from "./extract.js";
+
+/** GraphQL 标量 → TypeScript 类型默认映射（可由 config.scalars 覆盖） */
+export const TS_SCALAR_MAP: Record<string, string> = {
+  String: "string",
+  Int: "number",
+  Float: "number",
+  Boolean: "boolean",
+  ID: "string",
+  Decimal: "number",
+  Long: "number",
+  DateTime: "string",
+  LocalDate: "string",
+  Byte: "number",
+  Short: "number",
+  UUID: "string",
+  Url: "string",
+  URL: "string",
+  Any: "unknown",
+  JSON: "unknown",
+};
+
+const SKIP_TYPES = new Set(["Mutation", "Query", "Subscription"]);
+const SKIP_METHODS = new Set(["toDto", "toEntity", "applyToEntity"]);
+const MAX_TYPE_DEPTH = 6;
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** PascalCase 首字母（与旧 gen-ts-client `pascalCase` 同义） */
+export function pascalCase(name: string): string {
+  if (!name) return "";
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+export function buildScalarMap(ir: Pick<ContractIR, "scalars">): Record<string, string> {
+  return { ...TS_SCALAR_MAP, ...(ir.scalars ?? {}) };
+}
+
+function assertIrForEmit(ir: ContractIR): void {
+  if (!ir || ir.irSchemaVersion !== 1) {
+    throw new Error("[tkwf-contract] 不支持的 IR（irSchemaVersion 必须为 1）。");
+  }
+  if (!Array.isArray(ir.operations) || ir.operations.length === 0) {
+    throw new Error("[tkwf-contract] IR operations 为空，无法生成 TS 客户端。");
+  }
+  if (typeof ir.contractHash !== "string" || !ir.contractHash.trim()) {
+    throw new Error("[tkwf-contract] IR 缺少 contractHash（请重新 extract）。");
+  }
+  if (!Array.isArray(ir.types)) {
+    throw new Error("[tkwf-contract] IR types 缺失。");
+  }
+  if (!Array.isArray(ir.enums)) {
+    throw new Error("[tkwf-contract] IR enums 缺失。");
+  }
+  if (!Array.isArray(ir.queryableEntities)) {
+    throw new Error("[tkwf-contract] IR queryableEntities 缺失。");
+  }
+  for (const op of ir.operations) {
+    if (!op || typeof op.field !== "string" || !op.field.trim()) {
+      throw new Error("[tkwf-contract] IR 存在缺少 field 的操作 → fail-loud。");
+    }
+    if (typeof op.service !== "string" || !op.service.trim()) {
+      throw new Error(`[tkwf-contract] IR 操作 '${op.field}' 缺少权威服务分组 service → fail-loud。`);
+    }
+    if (op.kind !== "query" && op.kind !== "mutation") {
+      throw new Error(`[tkwf-contract] IR 操作 '${op.field}' kind 非法：${String(op.kind)}`);
+    }
+    if (!Array.isArray(op.args)) {
+      throw new Error(`[tkwf-contract] IR 操作 '${op.field}' args 缺失。`);
+    }
+  }
+}
+
+interface GeneratedInterface {
+  typeName: string;
+  body: string;
+}
+
+/**
+ * 复刻旧 gen-ts-client 的可达类型生成规则（BFS）：
+ * - 标量过滤输入 → OperationFilterInput<T> 别名
+ * - *EnumOperationFilterInput → EnumOperationFilterInput<string>
+ * - String/BooleanOperationFilterInput、PageInfo → 跳过（SDK 提供）
+ * - *Connection → Connection<Node, Edge>；*Edge → Edge<Node>
+ * - 其余（type/input）→ export interface，字段类型由可达解析结果渲染
+ */
+function generateSchemaTypes(
+  ir: ContractIR,
+  scalarMap: Record<string, string>,
+): { generatedInterfaces: GeneratedInterface[]; interfaceNames: Set<string> } {
+  const typesByName = new Map<string, IrType>();
+  for (const t of ir.types) typesByName.set(t.name, t);
+  const enumNames = new Set(ir.enums.map((e) => e.name));
+
+  const enqueued = new Set<string>();
+  const queue: Array<{ typeName: string; depth: number }> = [];
+  const generatedInterfaces: GeneratedInterface[] = [];
+
+  const enqueue = (typeName: string, depth: number): void => {
+    if (enqueued.has(typeName)) return;
+    enqueued.add(typeName);
+    queue.push({ typeName, depth });
+  };
+
+  const resolveType = (typeName: string, depth: number): string | null => {
+    if (!typeName || typeName.startsWith("__")) return null;
+    if (SKIP_TYPES.has(typeName)) return null;
+    if (scalarMap[typeName]) return scalarMap[typeName];
+    if (enumNames.has(typeName)) return "string";
+    if (depth >= MAX_TYPE_DEPTH) return null;
+    enqueue(typeName, depth);
+    return typeName;
+  };
+
+  const generateBody = (typeName: string, depth: number): string[] => {
+    if (
+      typeName === "LongOperationFilterInput" ||
+      typeName === "IntOperationFilterInput" ||
+      typeName === "DecimalOperationFilterInput"
+    ) {
+      return [`export type ${typeName} = OperationFilterInput<number>;`];
+    }
+    if (typeName === "DateTimeOperationFilterInput" || typeName === "LocalDateOperationFilterInput") {
+      return [`export type ${typeName} = OperationFilterInput<string>;`];
+    }
+    if (typeName === "StringOperationFilterInput" || typeName === "BooleanOperationFilterInput") {
+      return [];
+    }
+    if (/^\w+EnumOperationFilterInput$/.test(typeName)) {
+      return [`export type ${typeName} = EnumOperationFilterInput<string>;`];
+    }
+
+    if (/^(\w+)Connection$/.test(typeName)) {
+      const type = typesByName.get(typeName);
+      if (type) {
+        const nodesField = type.fields.find((f) => f.name === "nodes");
+        const edgesField = type.fields.find((f) => f.name === "edges");
+        if (
+          nodesField &&
+          edgesField &&
+          nodesField.isList &&
+          edgesField.isList &&
+          /^\w+Edge$/.test(edgesField.gqlType)
+        ) {
+          resolveType(edgesField.gqlType, depth + 1);
+          resolveType(nodesField.gqlType, depth + 1);
+          return [`export type ${typeName} = Connection<${nodesField.gqlType}, ${edgesField.gqlType}>;`];
+        }
+      }
+    }
+
+    if (/^(\w+)Edge$/.test(typeName)) {
+      const type = typesByName.get(typeName);
+      if (type) {
+        const nodeField = type.fields.find((f) => f.name === "node");
+        if (nodeField && !nodeField.isList) {
+          resolveType(nodeField.gqlType, depth + 1);
+          return [`export type ${typeName} = Edge<${nodeField.gqlType}>;`];
+        }
+      }
+    }
+
+    if (typeName === "PageInfo") return [];
+
+    const type = typesByName.get(typeName);
+    if (!type) return [];
+    const fields = type.fields.filter((f) => !SKIP_METHODS.has(f.name));
+    if (fields.length === 0) return [];
+
+    const bodyLines: string[] = [`export interface ${typeName} {`];
+    for (const f of fields) {
+      const resolved = resolveType(f.gqlType, depth + 1);
+      if (resolved) {
+        const tsType = f.isList
+          ? `Array<${resolved}>`
+          : f.isNonNull
+            ? resolved
+            : `${resolved} | null`;
+        bodyLines.push(`  ${f.name}: ${tsType};`);
+      } else {
+        bodyLines.push(`  ${f.name}: unknown;`);
+      }
+    }
+    bodyLines.push("}");
+    return bodyLines;
+  };
+
+  // 种子：全部操作的返回类型 + 命名参数类型（保持 IR 操作顺序，Set 去重）
+  const returnTypeQueue = new Set<string>();
+  for (const op of ir.operations) {
+    if (op.returnType && !scalarMap[op.returnType] && !SKIP_TYPES.has(op.returnType)) {
+      returnTypeQueue.add(op.returnType);
+    }
+    for (const arg of op.args) {
+      if (arg.gqlType && !scalarMap[arg.gqlType]) returnTypeQueue.add(arg.gqlType);
+    }
+  }
+  for (const typeName of returnTypeQueue) enqueue(typeName, 0);
+
+  const seen = new Set<string>();
+  while (queue.length > 0) {
+    const item = queue.shift()!;
+    if (seen.has(item.typeName)) continue;
+    seen.add(item.typeName);
+    const body = generateBody(item.typeName, item.depth);
+    if (body.length > 0) {
+      generatedInterfaces.push({ typeName: item.typeName, body: body.join("\n") });
+    }
+  }
+
+  return {
+    generatedInterfaces,
+    interfaceNames: new Set(generatedInterfaces.map((g) => g.typeName)),
+  };
+}
+
+interface GeneratedArgInterface {
+  argTypeName: string;
+  body: string;
+}
+
+function generateArgInterfaces(
+  operations: IrOperation[],
+  scalarMap: Record<string, string>,
+  enumNames: Set<string>,
+): { argInterfaces: GeneratedArgInterface[]; argTypeNameSet: Set<string> } {
+  const argTypeNameSet = new Set<string>();
+  const argInterfaces: GeneratedArgInterface[] = [];
+
+  for (const op of operations) {
+    if (op.args.length === 0) continue;
+    const hasNamedTypes = op.args.some(
+      (a) => !scalarMap[a.gqlType] && !enumNames.has(a.gqlType),
+    );
+    if (!hasNamedTypes) continue;
+
+    const argTypeName = `${pascalCase(op.field)}Args`;
+    if (argTypeNameSet.has(argTypeName)) continue;
+    argTypeNameSet.add(argTypeName);
+
+    const bodyLines: string[] = [`export interface ${argTypeName} {`];
+    for (const a of op.args) {
+      const resolved =
+        scalarMap[a.gqlType] ?? (enumNames.has(a.gqlType) ? "string" : a.gqlType);
+      if (a.isList) {
+        bodyLines.push(`  ${a.name}?: Array<${resolved}>;`);
+      } else {
+        bodyLines.push(`  ${a.name}${a.isNonNull ? "" : "?"}: ${resolved};`);
+      }
+    }
+    bodyLines.push("}");
+    argInterfaces.push({ argTypeName, body: bodyLines.join("\n") });
+  }
+
+  return { argInterfaces, argTypeNameSet };
+}
+
+function operatorTypeFor(family: IrQueryableEntityField["operatorFamily"]): string {
+  switch (family) {
+    case "string":
+    case "enum":
+      return "StringFieldOperators";
+    case "number":
+      return "NumberFieldOperators";
+    case "date":
+      return "DateFieldOperators";
+    case "boolean":
+      return "BooleanFieldOperators";
+    default:
+      throw new Error(`[tkwf-contract] 未知 operatorFamily：${String(family)}`);
+  }
+}
+
+function renderEntityQueryBuilder(entity: IrQueryableEntity): string {
+  if (!entity.fields || entity.fields.length === 0) {
+    throw new Error(`[tkwf-contract] 可查询实体 '${entity.name}' fields 为空 → fail-loud。`);
+  }
+  const fieldsInterface = [
+    `export interface ${entity.name}Fields {`,
+    ...entity.fields.map(
+      (f) => `  ${f.name}: ${operatorTypeFor(f.operatorFamily)}<${entity.name}Fields>;`,
+    ),
+    `}`,
+  ].join("\n");
+
+  const selectFields = `export type ${entity.name}SelectFields = SelectFieldsOf<${entity.name}Fields>;`;
+  const orderByFields = `export type ${entity.name}OrderByFields = OrderByFieldsOf<${entity.name}Fields>;`;
+  const defaultFieldsList = entity.defaultFields.map((f) => `"${f}"`).join(", ");
+
+  const qbClass = [
+    `export class ${entity.name}QueryBuilder extends QueryBuilderBase<`,
+    `  ${entity.name},`,
+    `  ${entity.name}Fields,`,
+    `  ${entity.name}OrderByFields,`,
+    `  ${entity.name}SelectFields`,
+    `> {`,
+    `  protected defaultFields(): string[] {`,
+    `    return [${defaultFieldsList}];`,
+    `  }`,
+    ``,
+    `  protected createFieldsProxy(): ${entity.name}Fields {`,
+    `    return this.createFieldsProxyFrom<${entity.name}Fields>({`,
+    ...entity.fields.map((f) => `      ${f.name}: "${f.gqlType}",`),
+    `    });`,
+    `  }`,
+    `}`,
+    ``,
+    `registerQueryBuilder("${entity.name}", (transport, field, sessionKey) =>`,
+    `  new ${entity.name}QueryBuilder(transport, field, sessionKey));`,
+  ].join("\n");
+
+  return [fieldsInterface, selectFields, orderByFields, qbClass].join("\n\n");
+}
+
+function formatFieldEntry(fieldName: string, type: "query" | "mutation", pad: number): string {
+  return `  ${fieldName.padEnd(pad)}: { field: '${fieldName}', type: '${type}' } as const,`;
+}
+
+function formatArgValue(a: IrOperation["args"][number]): string {
+  return a.variableType;
+}
+
+/** 渲染 ts-client.g.ts（确定性，无时间戳；头部写复合 contractHash）。 */
+export function renderTsClient(ir: ContractIR): string {
+  assertIrForEmit(ir);
+
+  const scalarMap = buildScalarMap(ir);
+  const enumNames = new Set(ir.enums.map((e) => e.name));
+  const operations = ir.operations;
+  const queryOps = operations.filter((o) => o.kind === "query");
+  const mutationOps = operations.filter((o) => o.kind === "mutation");
+
+  const { generatedInterfaces, interfaceNames } = generateSchemaTypes(ir, scalarMap);
+  const { argInterfaces, argTypeNameSet } = generateArgInterfaces(operations, scalarMap, enumNames);
+
+  const lines: string[] = [
+    "// Auto-generated by @tkwf/tsclient tkwf-contract emit",
+    "// Do not edit manually. Regenerate from contract.ir.json (tkwf-contract emit).",
+    `// contractHash: ${ir.contractHash}`,
+    "",
+    'import type { ChainablePromise } from "@tkwf/tsclient";',
+    "",
+    "// ===== Query Operations =====",
+    "export const Query = {",
+  ];
+
+  const queryPad = Math.max(...queryOps.map((o) => o.field.length), 0) + 2;
+  for (const op of queryOps) lines.push(formatFieldEntry(op.field, "query", queryPad));
+  lines.push("} as const;", "");
+
+  lines.push("// ===== Mutation Operations =====");
+  lines.push("export const Mutation = {");
+  const mutationPad = Math.max(...mutationOps.map((o) => o.field.length), 0) + 2;
+  for (const op of mutationOps) lines.push(formatFieldEntry(op.field, "mutation", mutationPad));
+  lines.push("} as const;", "");
+
+  // ===== Operation Selection Map =====
+  const selectionOps = operations
+    .filter((o) => typeof o.selection === "string" && o.selection.length > 0)
+    .slice()
+    .sort((a, b) => compareText(a.field, b.field));
+  if (selectionOps.length > 0) {
+    lines.push("// ===== Operation Selection Map =====");
+    lines.push("// Auto-generated subfield selections for object-typed returns.");
+    lines.push("// Used by Use()/Call() proxy to satisfy GraphQL subfield requirement.");
+    lines.push("export const operationSelection = {");
+    for (const op of selectionOps) {
+      lines.push(`  ${op.field}: ${JSON.stringify(op.selection)},`);
+    }
+    lines.push("} as const;", "");
+  }
+
+  // ===== Operation Kind Map (G6) =====
+  const sortedOps = operations.slice().sort((a, b) => compareText(a.field, b.field));
+  lines.push("// ===== Operation Kind Map (G6) =====");
+  lines.push('export const operationKinds: Readonly<Record<string, "query" | "mutation">> = {');
+  for (const op of sortedOps) {
+    lines.push(`  ${op.field}: "${op.kind}",`);
+  }
+  lines.push("} as const;", "");
+
+  // ===== Operation Variable Types (G6) =====
+  lines.push("// ===== Operation Variable Types (G6) =====");
+  lines.push("export const operationVariableTypes: Record<string, Record<string, string>> = {");
+  for (const op of sortedOps) {
+    if (op.args.length === 0) {
+      lines.push(`  ${op.field}: {},`);
+      continue;
+    }
+    const entries = op.args.map((a) => `${a.name}: ${JSON.stringify(formatArgValue(a))}`).join(", ");
+    lines.push(`  ${op.field}: { ${entries} },`);
+  }
+  lines.push("} as const;", "");
+
+  // ===== Schema Types =====
+  if (generatedInterfaces.length > 0) {
+    lines.push("// ===== Schema Types (Auto-generated from schema.graphql) =====");
+    for (const iface of generatedInterfaces) {
+      lines.push("");
+      lines.push(iface.body);
+    }
+    lines.push("");
+  }
+
+  // ===== Operation Argument Types =====
+  if (argInterfaces.length > 0) {
+    lines.push("// ===== Operation Argument Types =====");
+    for (const argIface of argInterfaces) {
+      lines.push("");
+      lines.push(argIface.body);
+    }
+    lines.push("");
+  }
+
+  // ===== Service Typed Interfaces ===== (按 IR 权威 service 分组)
+  const serviceMap = new Map<string, IrOperation[]>();
+  for (const op of operations) {
+    if (!serviceMap.has(op.service)) serviceMap.set(op.service, []);
+    serviceMap.get(op.service)!.push(op);
+  }
+  const serviceNames = [...serviceMap.keys()].sort(compareText);
+
+  lines.push("// ===== Service Typed Interfaces =====");
+  for (const serviceName of serviceNames) {
+    lines.push(`export interface ${serviceName}Service {`);
+    for (const op of serviceMap.get(serviceName)!) {
+      const argTypeName = op.args.length > 0 ? `${pascalCase(op.field)}Args` : null;
+      const argsType = argTypeName && argTypeNameSet.has(argTypeName)
+        ? argTypeName
+        : "Record<string, unknown>";
+
+      let retType = "unknown";
+      if (interfaceNames.has(op.returnType)) {
+        retType = op.returnType;
+      } else if (scalarMap[op.returnType]) {
+        retType = scalarMap[op.returnType];
+      }
+      const retTypeTs = op.returnIsList && retType !== "unknown"
+        ? `${retType}[]`
+        : retType;
+
+      lines.push(`  ${op.field}(args?: ${argsType}): ChainablePromise<${retTypeTs}>;`);
+    }
+    lines.push("}");
+    lines.push("");
+  }
+
+  // ===== QueryBuilder Types =====
+  const entities = (ir.queryableEntities as IrQueryableEntity[]).slice().sort((a, b) =>
+    compareText(a.name, b.name),
+  );
+  if (entities.length > 0) {
+    lines.push("// ===== QueryBuilder Types (V4.9.20) =====");
+    lines.push('import { QueryBuilderBase, registerQueryBuilder } from "@tkwf/tsclient";');
+    lines.push("import type {");
+    lines.push("  StringFieldOperators, NumberFieldOperators,");
+    lines.push("  DateFieldOperators, BooleanFieldOperators,");
+    lines.push("  OperationFilterInput, StringOperationFilterInput, BooleanOperationFilterInput,");
+    lines.push("  EnumOperationFilterInput, Connection, Edge,");
+    lines.push("  SelectFieldsOf, OrderByFieldsOf,");
+    lines.push('} from "@tkwf/tsclient";');
+    lines.push("");
+    for (const entity of entities) {
+      lines.push("");
+      lines.push(renderEntityQueryBuilder(entity));
+    }
+    lines.push("");
+  }
+
+  return lines.join("\n") + "\n";
+}

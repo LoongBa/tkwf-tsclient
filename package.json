@@ -34,6 +34,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "test": "vitest run",
+    "gen:error-codes": "npm run build && node dist/cli/tkwf-contract.js error-codes --error-codes contracts/error-codes.json --out src/generated/error-codes.ts",
     "prepublishOnly": "npm test && npm run build"
   },
   "engines": {
