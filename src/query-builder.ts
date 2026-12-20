@@ -1,6 +1,7 @@
 // V4.9.20: QueryBuilder 基类 + 谓词编译实现。
 // codegen 为每个 Entity 生成继承 QueryBuilderBase 的子类（如 MerchantUserInfoQueryBuilder）。
 
+import { DomainClientError } from "./domain-client-error";
 import type { Transport } from "./transport";
 import { PagedResponse, AggregateResponse, AggregateFieldsBuilder, GroupBuilder } from "./query-builder-types";
 import type { PredicateNode, SortNode, StringFieldOperators, NumberFieldOperators, DateFieldOperators, BooleanFieldOperators } from "./query-builder-types";
@@ -275,13 +276,23 @@ export abstract class QueryBuilderBase<
   // ── 分页 ──
 
   page(page: number, pageSize = 20): this {
-    this._page = Math.max(1, page);
-    this._pageSize = Math.min(Math.max(1, pageSize), 100);
-    if (this._page > 1 && this._cursorCache.has(this._page - 1)) {
-      this._afterCursor = this._cursorCache.get(this._page - 1);
+    const normalizedPage = Math.max(1, page);
+    const normalizedPageSize = Math.min(Math.max(1, pageSize), 100);
+    if (normalizedPage > 1) {
+      const cursor = this._cursorCache.get(normalizedPage - 1);
+      // v4.10.169 (ADR152 G18): 无前序游标 fail-loud（不再静默回退第一页）
+      if (!cursor) {
+        throw new DomainClientError(
+          `page(${normalizedPage}) 缺少前序页游标：请按顺序调用 nextPage()/prevPage()，或改用 offset 分页（skip/take）随机跳页。`,
+          "INVALID_ARGUMENT",
+        );
+      }
+      this._afterCursor = cursor;
     } else {
       this._afterCursor = undefined;
     }
+    this._page = normalizedPage;
+    this._pageSize = normalizedPageSize;
     return this;
   }
 

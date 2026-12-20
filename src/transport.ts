@@ -45,6 +45,12 @@ export interface TransportOptions {
     maxDelaySeconds: number;
     jitter: boolean;
     retryOn: ErrorCode[];
+    /**
+     * v4.10.169 (ADR152 G17): mutation 默认不重试；仅当显式设为 true 且请求变量携带
+     * idempotencyKey / idempotency_key 字符串（服务端 [IdempotentFilter] 幂等键参数）时才重试。
+     * 429 永不自动重试（无论 retryOn 是否包含 RATE_LIMITED）。
+     */
+    retryMutations?: boolean;
   };
   /**
    * v4.10.169 (ADR152 G14): 多租户传播（场景 B）——请求头 `X-Tenant-Id`。

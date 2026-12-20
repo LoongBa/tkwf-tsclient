@@ -228,11 +228,18 @@ describe("QueryBuilder", () => {
 
   // ── 分页 ──
 
-  it("T12: page parameters", () => {
+  it("T12: page parameters (cursor cached for previous page)", () => {
     const qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
+    qb["_cursorCache"].set(1, "cursor_1");
     qb.page(2, 30);
     expect(qb["_page"]).toBe(2);
     expect(qb["_pageSize"]).toBe(30);
+    expect(qb["_afterCursor"]).toBe("cursor_1");
+  });
+
+  it("T12b: page(n>1) without previous cursor fails loud (G18)", () => {
+    const qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
+    expect(() => qb.page(2, 30)).toThrow(expect.objectContaining({ code: "INVALID_ARGUMENT" }));
   });
 
   it("T13: take limits", () => {
@@ -598,15 +605,16 @@ const count = await qb.countAsync();
 
   it("T43: clone copies page state and cursor cache", () => {
     const qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
-    qb.page(3, 50);
     qb["_cursorCache"].set(1, "cursor_1");
-    qb["_latestCursor"] = "cursor_1";
+    qb["_cursorCache"].set(2, "cursor_2");
+    qb.page(3, 50);
+    qb["_latestCursor"] = "cursor_2";
 
     const cloned = qb.clone();
     expect(cloned["_page"]).toBe(3);
     expect(cloned["_pageSize"]).toBe(50);
     expect(cloned["_cursorCache"].get(1)).toBe("cursor_1");
-    expect(cloned["_latestCursor"]).toBe("cursor_1");
+    expect(cloned["_latestCursor"]).toBe("cursor_2");
   });
 
   // ── v1.0.7: orderByField / thenByField ──

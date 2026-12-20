@@ -278,7 +278,7 @@ describe("GraphQLTransport", () => {
         retry: { maxAttempts: 3, baseDelaySeconds: 0.001, maxDelaySeconds: 0.01, jitter: false, retryOn: ["NETWORK_ERROR", "SERVER_ERROR"] },
       });
 
-      const result = await transport.execute<{ ok: boolean }>({ field: "ping", type: "mutation" });
+      const result = await transport.execute<{ ok: boolean }>({ field: "ping", type: "query" });
       expect(result).toEqual({ ok: true });
       expect(vi.mocked(fetch)).toHaveBeenCalledTimes(3);
     });
@@ -295,7 +295,7 @@ describe("GraphQLTransport", () => {
       });
 
       await expect(
-        transport.execute({ field: "ping", type: "mutation" }),
+        transport.execute({ field: "ping", type: "query" }),
       ).rejects.toMatchObject({ code: "NETWORK_ERROR" });
       expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2);
     });
@@ -379,7 +379,7 @@ describe("GraphQLTransport", () => {
       });
 
       const start = Date.now();
-      await transport.execute<{ ok: boolean }>({ field: "ping", type: "mutation" });
+      await transport.execute<{ ok: boolean }>({ field: "ping", type: "query" });
       const elapsed = Date.now() - start;
       // First retry: 0.001 * 2^(1-1) = 1ms delay
       expect(elapsed).toBeGreaterThanOrEqual(0);

@@ -142,7 +142,7 @@ export abstract class BaseHttpTransport implements Transport {
       const json = JSON.parse(bodyText);
       const data = this.parseResponse<T>(json, response.status);
       return { data, json, headers: response.headers };
-    }, ctx.field);
+    }, ctx);
 
     // ④ onResponse callback
     const durationMs =
@@ -218,17 +218,23 @@ export abstract class BaseHttpTransport implements Transport {
 
   private async executeWithRetry<T>(
     fn: () => Promise<T>,
-    _fieldName: string,
+    ctx: RequestContext,
     attempt: number = 0,
   ): Promise<T> {
     const retryConfig = this.options.retry!;
     try {
       return await fn();
     } catch (err) {
+      const retryableError =
+        err instanceof DomainClientError && retryConfig.retryOn.includes(err.code);
       const isRetryable =
-        err instanceof DomainClientError &&
-        retryConfig.retryOn.includes(err.code) &&
-        attempt + 1 < retryConfig.maxAttempts;
+        retryableError &&
+        attempt + 1 < retryConfig.maxAttempts &&
+        BaseHttpTransport.isOperationRetryable(
+          err as DomainClientError,
+          ctx,
+          retryConfig.retryMutations === true,
+        );
 
       if (isRetryable) {
         const delayMs =
@@ -238,11 +244,53 @@ export abstract class BaseHttpTransport implements Transport {
             retryConfig.maxDelaySeconds,
             retryConfig.jitter,
           ) * 1000;
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
-        return this.executeWithRetry(fn, _fieldName, attempt + 1);
+        await BaseHttpTransport.delay(delayMs, ctx.signal);
+        return this.executeWithRetry(fn, ctx, attempt + 1);
       }
       throw err;
     }
+  }
+
+  /**
+   * v4.10.169 (ADR152 G17):
+   * - 429（RATE_LIMITED）永不自动重试；
+   * - query 可重试（受 retryOn 约束）；
+   * - mutation 默认不重试，仅当 retryMutations=true 且 ctx.variables 携带非空字符串
+   *   `idempotencyKey` / `idempotency_key`（服务端 [IdempotentFilter] 幂等键参数）时才重试。
+   */
+  static isOperationRetryable(
+    err: DomainClientError,
+    ctx: RequestContext,
+    retryMutations: boolean,
+  ): boolean {
+    if (err.code === "RATE_LIMITED") return false;
+    if (ctx.type === "query") return true;
+    if (!retryMutations) return false;
+    const vars = ctx.variables ?? {};
+    for (const key of ["idempotencyKey", "idempotency_key"]) {
+      const v = vars[key];
+      if (typeof v === "string" && v.trim().length > 0) return true;
+    }
+    return false;
+  }
+
+  /** v4.10.169 (G17): 退避等待可被 AbortSignal 中断（中断抛 CANCELLED，不继续重试）。 */
+  static delay(ms: number, signal?: AbortSignal): Promise<void> {
+    if (!signal) return new Promise((resolve) => setTimeout(resolve, ms));
+    if (signal.aborted) {
+      return Promise.reject(new DomainClientError("Request cancelled", "CANCELLED"));
+    }
+    return new Promise((resolve, reject) => {
+      const onAbort = (): void => {
+        clearTimeout(timer);
+        reject(new DomainClientError("Request cancelled", "CANCELLED"));
+      };
+      const timer = setTimeout(() => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
   }
 
   /** Exponential backoff with optional jitter */
