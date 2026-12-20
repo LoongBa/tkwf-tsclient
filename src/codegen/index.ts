@@ -1,12 +1,20 @@
 // V1.0.6: codegen 模块入口
 
-export { parseGraphQLSchema, buildVariableTypesMap, buildOperationKinds } from "./schema-parser";
+export { parseGraphQLSchema, buildVariableTypesMap, buildOperationKinds } from "./schema-parser.js";
 export type {
   ParsedSchema, ParsedOperation, ParsedArg,
   ParsedType, ParsedField, GraphQLScalar,
-} from "./schema-parser";
+} from "./schema-parser.js";
 
-export { generateGraphQLApiDoc, DEFAULT_SCALAR_TS_MAP } from "./graphql-api-doc";
+export { generateGraphQLApiDoc, DEFAULT_SCALAR_TS_MAP } from "./graphql-api-doc.js";
 export type {
   GenerateGraphQLApiDocOptions, ExposureStatus,
-} from "./graphql-api-doc";
+} from "./graphql-api-doc.js";
+
+// v4.10.169 (ADR150 / S1): 共享契约抽取器（schema + api-contract + error-codes + config → contract.ir.json）
+export { extractContractIR, renderTsErrorCodes, canonicalJson } from "./extract.js";
+export type {
+  ContractIR, IrOperation, IrArg, IrRest, IrType, IrField, IrEnum,
+  IrQueryableEntity, IrQueryableEntityField, IrErrorCode,
+  ApiContractLike, ErrorCodesLike, CodegenConfigLike, ExtractContractOptions,
+} from "./extract.js";

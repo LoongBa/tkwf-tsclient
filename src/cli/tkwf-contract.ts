@@ -1,0 +1,107 @@
+#!/usr/bin/env node
+// v4.10.169 (ADR150 / S1): tkwf-contract CLI —— 契约抽取 + 漂移门禁
+// 用法：
+//   tkwf-contract extract --schema <file> --api-contract <file> --error-codes <file> \
+//     [--config <file>] [--domain <name>] --out <file> [--check]
+//   tkwf-contract error-codes --error-codes <file> --out <file> [--check]
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { extractContractIR, renderTsErrorCodes } from "../codegen/index.js";
+
+function parseOptions(args: string[]): Map<string, string | boolean> {
+  const out = new Map<string, string | boolean>();
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg.startsWith("--")) throw new Error(`[tkwf-contract] 未知参数：${arg}`);
+    const key = arg.slice(2);
+    if (key === "check") {
+      out.set(key, true);
+    } else {
+      const value = args[++i];
+      if (value === undefined || value.startsWith("--")) throw new Error(`[tkwf-contract] 选项 --${key} 缺少值。`);
+      out.set(key, value);
+    }
+  }
+  return out;
+}
+
+function requireOption(opts: Map<string, string | boolean>, key: string): string {
+  const v = opts.get(key);
+  if (typeof v !== "string" || !v.trim()) throw new Error(`[tkwf-contract] 缺少必填选项 --${key}。`);
+  return v;
+}
+
+function readJson(file: string, label: string): unknown {
+  if (!existsSync(file)) throw new Error(`[tkwf-contract] ${label} 文件不存在：${file}`);
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch (err) {
+    throw new Error(`[tkwf-contract] ${label} JSON 解析失败（${file}）：${(err as Error).message}`);
+  }
+}
+
+function writeOutput(outPath: string, content: string, check: boolean): void {
+  if (check) {
+    if (!existsSync(outPath)) throw new Error(`[tkwf-contract] --check 失败：产物不存在 ${outPath}`);
+    const existing = readFileSync(outPath, "utf8");
+    if (existing !== content) {
+      throw new Error(`[tkwf-contract] --check 失败：产物与输入漂移（请重跑生成并提交）→ ${outPath}`);
+    }
+    return;
+  }
+  const dir = dirname(outPath);
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  writeFileSync(outPath, content, "utf8");
+}
+
+async function runExtract(args: string[]): Promise<void> {
+  const opts = parseOptions(args);
+  const schemaPath = resolve(requireOption(opts, "schema"));
+  const apiContractPath = resolve(requireOption(opts, "api-contract"));
+  const errorCodesPath = resolve(requireOption(opts, "error-codes"));
+  const outPath = resolve(requireOption(opts, "out"));
+  const configPath = opts.get("config");
+  const domain = opts.get("domain");
+
+  if (!existsSync(schemaPath)) throw new Error(`[tkwf-contract] schema 文件不存在：${schemaPath}`);
+  const schemaText = readFileSync(schemaPath, "utf8");
+  const apiContract = readJson(apiContractPath, "api-contract") as never;
+  const errorCodes = readJson(errorCodesPath, "error-codes") as never;
+  const config = configPath ? readJson(resolve(String(configPath)), "config") : {};
+
+  const ir = await extractContractIR({
+    schemaText,
+    apiContract,
+    errorCodes,
+    config: config as never,
+    ...(typeof domain === "string" && domain.trim() ? { domain } : {}),
+  });
+  writeOutput(outPath, JSON.stringify(ir, null, 2) + "\n", opts.get("check") === true);
+  console.log(`[tkwf-contract] IR OK: ${ir.operations.length} operations, ${ir.types.length} types, ${ir.enums.length} enums, ${ir.queryableEntities.length} queryable entities → ${outPath}`);
+}
+
+function runErrorCodes(args: string[]): void {
+  const opts = parseOptions(args);
+  const errorCodesPath = resolve(requireOption(opts, "error-codes"));
+  const outPath = resolve(requireOption(opts, "out"));
+  const errorCodes = readJson(errorCodesPath, "error-codes") as never;
+  const ts = renderTsErrorCodes(errorCodes);
+  writeOutput(outPath, ts, opts.get("check") === true);
+  console.log(`[tkwf-contract] TS error-codes OK → ${outPath}`);
+}
+
+async function main(): Promise<void> {
+  const [command, ...rest] = process.argv.slice(2);
+  if (command === "extract") {
+    await runExtract(rest);
+  } else if (command === "error-codes") {
+    runErrorCodes(rest);
+  } else {
+    throw new Error("用法: tkwf-contract <extract|error-codes> ...");
+  }
+}
+
+main().catch((err) => {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exit(1);
+});

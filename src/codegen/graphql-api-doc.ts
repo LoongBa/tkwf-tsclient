@@ -4,7 +4,7 @@
 
 import type {
   ParsedSchema, ParsedOperation, ParsedField,
-} from "./schema-parser";
+} from "./schema-parser.js";
 
 // ── 导出类型 ──
 

@@ -19,7 +19,14 @@
     "./cache": {
       "types": "./dist/cache.d.ts",
       "import": "./dist/cache.js"
+    },
+    "./codegen": {
+      "types": "./dist/codegen/index.d.ts",
+      "import": "./dist/codegen/index.js"
     }
+  },
+  "bin": {
+    "tkwf-contract": "./dist/cli/tkwf-contract.js"
   },
   "files": [
     "dist"
