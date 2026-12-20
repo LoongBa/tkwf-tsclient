@@ -1,4 +1,4 @@
-import { DomainClientError } from "./domain-client-error";
+import { DomainClientError, toErrorCode } from "./domain-client-error";
 import { BaseHttpTransport } from "./base-http-transport";
 import type { RequestContext, TransportOptions, ResponseContext, ExternalLoginResult, RedeemedTicketPayload } from "./transport";
 import { parseRpcEventEnvelope, base64UrlDecode, type RpcEventData } from "./event";
@@ -176,7 +176,10 @@ export class RestTransport extends BaseHttpTransport {
     _signal?: AbortSignal,
     _bearerToken?: string,  // V1.0.12: 签名一致性（REST 不支持，恒抛）
   ): Promise<T> {
-    throw new Error("QueryBuilder is GraphQL-only; REST transport does not support executeRawGraphQL.");
+    throw new DomainClientError(
+      "QueryBuilder is GraphQL-only; REST transport does not support executeRawGraphQL.",
+      "INVALID_ARGUMENT",
+    );
   }
 
   // ── V1.0.12: 外部 IdP 登录能力（P3 能力即注册——仅 RestTransport 实现；GraphQLTransport 不注册）──
@@ -504,6 +507,9 @@ export class RestTransport extends BaseHttpTransport {
     const headers: Record<string, string> = {};
     if (sessionKey) headers["X-Session-Key"] = sessionKey;
     if (bearerToken) headers["Authorization"] = `Bearer ${bearerToken}`;  // V1.0.12
+    // v4.10.169 (G14): uploadFile 不经 executeHttp，单独注入租户头
+    const tenantId = this.resolveTenantId();
+    if (tenantId !== undefined) headers["X-Tenant-Id"] = tenantId;
 
     const timestamp = new Date().toISOString();
     const ctx: RequestContext = { field, type: "mutation", timestamp, signal };
@@ -549,7 +555,13 @@ export class RestTransport extends BaseHttpTransport {
       throw new DomainClientError("Session expired", "AUTH_EXPIRED", 401);
     }
     if (!response.ok) {
-      throw new Error(`Upload failed: HTTP ${response.status}`);
+      throw new DomainClientError(
+        `Upload failed: HTTP ${response.status}`,
+        toErrorCode(response.status),
+        undefined,
+        undefined,
+        { httpStatus: response.status },
+      );
     }
 
     const data = (await response.json()) as T;

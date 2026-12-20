@@ -48,6 +48,24 @@ export interface DomainHostClientOptions {
    *   `{ getItem(key): string|null; setItem(key,value): void; removeItem(key): void; }`
    */
   storage?: Storage;
+  /**
+   * v4.10.169 (ADR152 G4): 会话存储键——与场景名（`Tkwf.configure(name, ...)`）解耦。
+   * 缺省 = 场景名（保持单场景兼容）；多场景或换名须显式提供稳定 storageKey，避免串会话。
+   */
+  storageKey?: string;
+  /** v4.10.169 (ADR152 M3): 会话过期/未登录事件（透传给每个 DomainClientUser.onAuthRequired）。 */
+  onAuthRequired?: () => void;
+  /** v4.10.169 (ADR152 M3): 登录失败事件（AUTH_FAILED / INVALID_CREDENTIALS）。 */
+  onAuthFailed?: () => void;
+  /** v4.10.169 (ADR152 M3): 通用服务端错误事件。 */
+  onServiceError?: (error: DomainClientError) => void;
+  /**
+   * v4.10.169 (ADR152 G14): 多租户传播（场景 B）——请求头 `X-Tenant-Id`。
+   * 三态：undefined=未配置不发送；number/string=发送该值；null=显式抑制。
+   */
+  tenantId?: number | string | null;
+  /** 动态租户来源（优先于静态 tenantId；返回 undefined/null = 显式抑制）。 */
+  tenantIdProvider?: () => number | string | null | undefined;
   /** Retry configuration, default 3 attempts with exponential backoff */
   retry?: {
     maxAttempts?: number;
@@ -121,11 +139,22 @@ export class DomainHostClient {
   private externalLoginTransport?: Transport;  // V1.0.12（N1）
   private signHandler?: SignHandler;
   private globalErrorHandler?: GlobalErrorHandler;
+  private authRequiredHandler?: () => void;
+  private authFailedHandler?: () => void;
+  private serviceErrorHandler?: (error: DomainClientError) => void;
+  private tenantId?: number | string | null;
+  private tenantIdProvider?: () => number | string | null | undefined;
   private pongInterval?: number;
   private pongHandler?: PongHandler;
   private pongTimer?: ReturnType<typeof setTimeout>;
+  private heartbeatStarted = false;
+  private heartbeatUser?: DomainClientUser;
+  private activityEvents?: string[];
+  private activityListener?: () => void;
   private isBrowser: boolean;
   private eventBus: TkwfEventBus;
+  /** v4.10.169 (ADR152 G2+L5): host 级 transport 单例（登录/登出/GetUser 不重建/不泄漏） */
+  private cachedTransport?: Transport;
 
   private onRequestHandler?: (
     req: RequestContext,
@@ -139,13 +168,18 @@ export class DomainHostClient {
     storageKey: string,
     options?: DomainHostClientOptions,
   ) {
-    this.storageKey = storageKey;
+    this.storageKey = options?.storageKey ?? storageKey;
     this.endpoint = options?.endpoint ?? "/graphql";
     this.transportType = options?.transportType ?? "graphql";
     this.restPathPrefix = options?.restPathPrefix;
     this.restUrlMap = options?.restUrlMap;
     this.restExplicitBodyQueries = options?.restExplicitBodyQueries;
     this.storage = options?.storage;
+    this.authRequiredHandler = options?.onAuthRequired;
+    this.authFailedHandler = options?.onAuthFailed;
+    this.serviceErrorHandler = options?.onServiceError;
+    this.tenantId = options?.tenantId;
+    this.tenantIdProvider = options?.tenantIdProvider;
     this.retry = options?.retry;
     this.selectionMap = options?.selectionMap;
     this.variableTypesMap = options?.variableTypesMap;
@@ -227,7 +261,7 @@ export class DomainHostClient {
    *  Reads session from storage. Throws DomainClientError('AUTH_REQUIRED') if no session found.
    */
   GetUser(): DomainClientUser {
-    const transport = this.createTransport();
+    const transport = this.getOrCreateTransport();
     const user = new DomainClientUser({
       transport,
       storage: this.storage,
@@ -248,17 +282,14 @@ export class DomainHostClient {
       );
     }
 
-    // V4.8.7: 注册全局错误处理器
-    if (this.globalErrorHandler) {
-      user.onGlobalError(this.globalErrorHandler);
-    }
+    this.attachUserHandlers(user);
     this.startHeartbeat(user);
     return user;
   }
 
   /** Create a guest user (anonymous, no session) */
   GetGuest(): DomainClientUser {
-    const transport = this.createTransport();
+    const transport = this.getOrCreateTransport();
     const user = new DomainClientUser({
       transport,
       storage: this.storage,
@@ -270,11 +301,16 @@ export class DomainHostClient {
       useSecureLogin: this.useSecureLogin,
       externalLoginTransport: this.externalLoginTransport,  // V1.0.12（N1）
     });
-    // V4.8.7: 注册全局错误处理器
-    if (this.globalErrorHandler) {
-      user.onGlobalError(this.globalErrorHandler);
-    }
+    this.attachUserHandlers(user);
     return user;
+  }
+
+  /** v4.10.169 (M3): 统一挂接错误事件处理器（global + auth/service 事件）。 */
+  private attachUserHandlers(user: DomainClientUser): void {
+    if (this.globalErrorHandler) user.onGlobalError(this.globalErrorHandler);
+    if (this.authRequiredHandler) user.onAuthRequired = this.authRequiredHandler;
+    if (this.authFailedHandler) user.onAuthFailed = this.authFailedHandler;
+    if (this.serviceErrorHandler) user.onServiceError = this.serviceErrorHandler;
   }
 
   // ── V4.5 Convenience methods ──
@@ -311,9 +347,14 @@ export class DomainHostClient {
    */
   dispose(): void {
     this.stopHeartbeat();
+    this.heartbeatUser = undefined;
     this.globalErrorHandler = undefined;
+    this.authRequiredHandler = undefined;
+    this.authFailedHandler = undefined;
+    this.serviceErrorHandler = undefined;
     this.pongHandler = undefined;
     this.signHandler = undefined;
+    this.cachedTransport = undefined;
     this.eventBus.clear();
   }
 
@@ -322,9 +363,14 @@ export class DomainHostClient {
     return this.globalErrorHandler;
   }
 
-  private createTransport(): Transport {
+  /** v4.10.169 (G2+L5): host 级 transport 单例（首次使用时构造；dispose 清空）。 */
+  private getOrCreateTransport(): Transport {
+    if (this.cachedTransport) return this.cachedTransport;
     // 注入的 transport 优先（mock/测试用）
-    if (this.injectedTransport) return this.injectedTransport;
+    if (this.injectedTransport) {
+      this.cachedTransport = this.injectedTransport;
+      return this.cachedTransport;
+    }
 
     const defaultRetry = { maxAttempts: 3, baseDelaySeconds: 1, maxDelaySeconds: 10, jitter: true, retryOn: ["NETWORK_ERROR", "SERVER_ERROR"] as ErrorCode[] };
     const opts = {
@@ -336,22 +382,28 @@ export class DomainHostClient {
         if (res.events?.length) this.eventBus.dispatch(res.events);  // V1.0.8 事件派发
       },
       retry: this.retry ? { ...defaultRetry, ...this.retry } : undefined,
+      tenantId: this.tenantId,
+      tenantIdProvider: this.tenantIdProvider,
     };
 
     if (this.transportType === "rest") {
-      return new RestTransport({
+      this.cachedTransport = new RestTransport({
         ...opts,
         pathPrefix: this.restPathPrefix,
         urlMap: this.restUrlMap,
         explicitBodyQueries: this.restExplicitBodyQueries,
       });
+    } else {
+      this.cachedTransport = new GraphQLTransport(opts);
     }
-
-    return new GraphQLTransport(opts);
+    return this.cachedTransport;
   }
 
+  /** v4.10.169 (G2+L5): 心跳归 host 单例——只启动一个 timer/一组监听；多次 GetUser 仅切换 ping 目标。 */
   private startHeartbeat(user: DomainClientUser): void {
-    if (!this.pongInterval || !this.pongHandler || !this.isBrowser) return;
+    this.heartbeatUser = user;
+    if (this.heartbeatStarted || !this.pongInterval || !this.pongHandler || !this.isBrowser) return;
+    this.heartbeatStarted = true;
 
     const intervalMs = this.pongInterval * 60 * 1000;
     let lastActivity = Date.now();
@@ -366,6 +418,8 @@ export class DomainHostClient {
     const onActivity = (): void => {
       lastActivity = Date.now();
     };
+    this.activityEvents = activityEvents;
+    this.activityListener = onActivity;
     for (const evt of activityEvents) {
       window.addEventListener(evt, onActivity, { passive: true });
     }
@@ -374,12 +428,13 @@ export class DomainHostClient {
       const idle = Date.now() - lastActivity;
       if (idle < intervalMs * 2) {
         try {
-          const status = await user.ping();
+          const status = await this.heartbeatUser?.ping();
           if (status) this.pongHandler!(status);
         } catch {
           // ping failed silently
         }
       }
+      if (!this.heartbeatStarted) return;
       this.pongTimer = setTimeout(tick, intervalMs);
     };
 
@@ -387,9 +442,17 @@ export class DomainHostClient {
   }
 
   private stopHeartbeat(): void {
+    this.heartbeatStarted = false;
     if (this.pongTimer) {
       clearTimeout(this.pongTimer);
       this.pongTimer = undefined;
     }
+    if (this.activityEvents && this.activityListener && typeof window !== "undefined") {
+      for (const evt of this.activityEvents) {
+        window.removeEventListener(evt, this.activityListener);
+      }
+    }
+    this.activityEvents = undefined;
+    this.activityListener = undefined;
   }
 }

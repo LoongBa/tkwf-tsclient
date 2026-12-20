@@ -201,7 +201,7 @@ describe("GraphQLTransport", () => {
 
       await expect(
         transport.execute({ field: "login", type: "mutation" }),
-      ).rejects.toMatchObject({ code: "AUTH_EXPIRED" });
+      ).rejects.toMatchObject({ code: "AUTH_FAILED" });
     });
 
     it("maps NOT_FOUND extensions code", async () => {
@@ -520,7 +520,7 @@ describe("GraphQLTransport", () => {
       expect(onResponse).not.toHaveBeenCalled();
     });
 
-    it("错误响应 data 含 extensions 时不干扰错误码映射（AUTH_FAILED → AUTH_EXPIRED）", async () => {
+    it("错误响应 data 含 extensions 时不干扰错误码映射（AUTH_FAILED 保真）", async () => {
       mockFetch({
         data: null,
         errors: [{ message: "bad credentials", extensions: { code: "AUTH_FAILED" } }],
@@ -530,7 +530,7 @@ describe("GraphQLTransport", () => {
 
       await expect(
         transport.execute({ field: "login", type: "mutation" }),
-      ).rejects.toMatchObject({ code: "AUTH_EXPIRED" });
+      ).rejects.toMatchObject({ code: "AUTH_FAILED" });
     });
 
     it("畸形 events 条目（null）经 parseRpcEventEnvelope 过滤，业务结果不受影响（Oracle M1/S1）", async () => {

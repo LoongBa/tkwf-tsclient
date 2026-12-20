@@ -135,6 +135,9 @@ export class DomainClientUser {
   /** 全局错误处理器集合（支持多消费者）。 */
   private _globalErrorHandlers: Set<(error: DomainClientError) => void> = new Set();
 
+  /** v4.10.169 (G3): 会话过期通知去重标志（并发 401 仅通知一次；重新登录/restore 后复位）。 */
+  private authExpiredNotified = false;
+
   constructor(options: DomainClientUserOptions) {
     this.transport = options.transport;
     this.storage =
@@ -163,6 +166,7 @@ export class DomainClientUser {
         this.isAuthenticated = true;
         this.userName = state.userName ?? null;
         this.displayName = state.displayName ?? null;
+        this.authExpiredNotified = false;
         return true;
       }
       // V1.0.12: 外部 IdP（JWT）会话——形态即字段存在性（零 flag 判别，M4）。
@@ -176,6 +180,7 @@ export class DomainClientUser {
         // N2: JWT 会话无 userName/displayName（服务端 TokenResponse wire 无此字段）——存 null，消费方按需另调 profile API
         this.userName = null;
         this.displayName = null;
+        this.authExpiredNotified = false;
         return true;
       }
       return false;
@@ -229,6 +234,7 @@ export class DomainClientUser {
     if (payload.success) {
       this.sessionKey = payload.sessionKey ?? null;
       this.isAuthenticated = true;
+      this.authExpiredNotified = false;
       this.userName = payload.userName ?? null;
       this.displayName = payload.displayName ?? null;
       this.externalSession = null;  // V1.0.12（N3）：形态切换互斥——GraphQL 登录清旧 JWT 会话
@@ -255,6 +261,7 @@ export class DomainClientUser {
     if (payload.success) {
       this.sessionKey = payload.sessionKey ?? null;
       this.isAuthenticated = true;
+      this.authExpiredNotified = false;
       this.userName = payload.userName ?? null;
       this.displayName = payload.displayName ?? null;
       this.externalSession = null;  // V1.0.12（N3）：形态切换互斥——GraphQL 登录清旧 JWT 会话
@@ -376,6 +383,7 @@ export class DomainClientUser {
     if (payload.success) {
       this.sessionKey = payload.sessionKey ?? null;
       this.isAuthenticated = true;
+      this.authExpiredNotified = false;
       this.userName = payload.userName ?? null;
       this.displayName = payload.displayName ?? null;
       this.externalSession = null;  // V1.0.12（N3）：形态切换互斥——GraphQL 登录清旧 JWT 会话
@@ -503,6 +511,7 @@ export class DomainClientUser {
       expiresAt: Date.now() + result.expiresIn * 1000,
     };
     this.isAuthenticated = true;
+    this.authExpiredNotified = false;
     this.userName = null;
     this.displayName = null;
     this.persist();
@@ -567,6 +576,7 @@ export class DomainClientUser {
       expiresAt: Date.now() + result.expiresIn * 1000,  // M11：秒 → unix ms（SDK 计算）
     };
     this.isAuthenticated = true;
+    this.authExpiredNotified = false;
     this.userName = null;       // N2：JWT 会话无显示名（wire 无此字段），消费方按需另调 profile API
     this.displayName = null;
     this.persist();
@@ -609,6 +619,7 @@ export class DomainClientUser {
         refreshToken: result.refreshToken,
         expiresAt: Date.now() + result.expiresIn * 1000,
       };
+      this.authExpiredNotified = false;
       this.persist();
       return result;
     } catch (err) {
@@ -811,14 +822,26 @@ export class DomainClientUser {
   /**
    * V4.8.7: 处理 DomainClientError，分发到对应的事件。
    * 由 ServiceProxy 在捕获到 DomainClientError 时调用。
+   *
+   * v4.10.169 (ADR152 G1/G3/M1)：
+   * - AUTH_REQUIRED / AUTH_EXPIRED = 会话过期 → 清理 sessionKey 会话（内存+storage），
+   *   并发/重复 401 仅通知一次 onAuthRequired；external JWT 会话保留 externalSession（含 refreshToken，由调用方 refreshJwt）。
+   * - AUTH_FAILED / INVALID_CREDENTIALS = 登录失败类 → onAuthFailed（不清已有会话）。
+   * - 其余 → onServiceError。
    */
   handleError(error: DomainClientError): void {
     // 1. 触发特定事件
     switch (error.code) {
       case "AUTH_REQUIRED":
-        this.onAuthRequired?.();
+      case "AUTH_EXPIRED":
+        this.clearSessionOnAuthExpired();
+        if (!this.authExpiredNotified) {
+          this.authExpiredNotified = true;
+          this.onAuthRequired?.();
+        }
         break;
       case "AUTH_FAILED":
+      case "INVALID_CREDENTIALS":
         this.onAuthFailed?.();
         break;
       default:
@@ -833,6 +856,17 @@ export class DomainClientUser {
       } catch {
         // 处理器异常不应影响其他处理器
       }
+    }
+  }
+
+  /**
+   * v4.10.169 (G3): 401 会话失效清理——仅 sessionKey 会话清内存+storage；
+   * external JWT 会话保留 externalSession（refreshToken 供 refreshJwt），不改状态。
+   */
+  private clearSessionOnAuthExpired(): void {
+    if (this.externalSession) return;
+    if (this.sessionKey !== null || this.isAuthenticated) {
+      this.clearLocalState();
     }
   }
 

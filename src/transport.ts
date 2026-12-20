@@ -1,3 +1,4 @@
+import type { DomainClientErrorMeta } from "./domain-client-error";
 import type { ErrorCode } from "./domain-client-error";
 import { DomainClientError, toErrorCode } from "./domain-client-error";
 import { BaseHttpTransport } from "./base-http-transport";
@@ -45,6 +46,13 @@ export interface TransportOptions {
     jitter: boolean;
     retryOn: ErrorCode[];
   };
+  /**
+   * v4.10.169 (ADR152 G14): 多租户传播（场景 B）——请求头 `X-Tenant-Id`。
+   * 三态：undefined=未配置不发送；number/string=发送该值；null=显式抑制。
+   */
+  tenantId?: number | string | null;
+  /** 动态租户来源（优先于静态 tenantId；返回 undefined/null = 显式抑制不发送）。 */
+  tenantIdProvider?: () => number | string | null | undefined;
 }
 
 export interface Transport {
@@ -219,12 +227,29 @@ export class GraphQLTransport extends BaseHttpTransport {
   protected parseResponse<T>(json: unknown, status: number): T {
     const { data, errors } = json as { data?: T; errors?: unknown[] };
     if (errors?.length) {
-      const firstErr = errors[0] as { message?: string } | undefined;
+      const firstErr = errors[0] as {
+        message?: string;
+        extensions?: Record<string, unknown>;
+      } | undefined;
       const errCode = toErrorCode(status, errors);
+      // v4.10.169 (G5): GraphQL extensions 信封字段（translationKey/messageArgs/traceId）透传
+      const ext = firstErr?.extensions;
+      const meta: DomainClientErrorMeta = {
+        httpStatus: status,
+        details: errors,
+      };
+      if (typeof ext?.translationKey === "string" && ext.translationKey.length > 0)
+        meta.translationKey = ext.translationKey;
+      if (Array.isArray(ext?.messageArgs))
+        meta.messageArgs = ext.messageArgs;
+      if (typeof ext?.traceId === "string" && ext.traceId.length > 0)
+        meta.traceId = ext.traceId;
       throw new DomainClientError(
         firstErr?.message ?? "GraphQL error",
         errCode,
         errors,
+        undefined,
+        meta,
       );
     }
     return data as T;

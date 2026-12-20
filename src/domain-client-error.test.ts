@@ -110,11 +110,11 @@ describe("toErrorCode", () => {
     expect(toErrorCode(400, graphqlErrors)).toBe("UNKNOWN");
   });
 
-  it("maps AUTH_FAILED server code to AUTH_EXPIRED", () => {
+  it("maps AUTH_FAILED server code to canonical AUTH_FAILED (no legacy AUTH_EXPIRED alias)", () => {
     const graphqlErrors = [
       { message: "invalid credentials", extensions: { code: "AUTH_FAILED" } },
     ];
-    expect(toErrorCode(200, graphqlErrors)).toBe("AUTH_EXPIRED");
+    expect(toErrorCode(200, graphqlErrors)).toBe("AUTH_FAILED");
   });
 
   it("maps NOT_FOUND server code from extensions", () => {

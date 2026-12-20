@@ -1,4 +1,4 @@
-import type { ErrorCode } from "./domain-client-error";
+import type { ErrorCode, DomainClientErrorMeta } from "./domain-client-error";
 import { DomainClientError, toErrorCode } from "./domain-client-error";
 import type {
   Transport,
@@ -66,6 +66,15 @@ export abstract class BaseHttpTransport implements Transport {
       if (modified) Object.assign(ctx, modified);
     }
 
+    // ①b v4.10.169 (G14): 租户传播——X-Tenant-Id（三态；onRequest 显式设置优先，不覆盖）
+    const tenantId = this.resolveTenantId();
+    if (
+      tenantId !== undefined &&
+      !Object.keys(request.headers).some((k) => k.toLowerCase() === "x-tenant-id")
+    ) {
+      request.headers["X-Tenant-Id"] = tenantId;
+    }
+
     // ② signHandler — adds extra headers
     if (this.options.signHandler) {
       const extraHeaders = await this.options.signHandler({
@@ -107,11 +116,12 @@ export abstract class BaseHttpTransport implements Transport {
       // HTTP status → canonical error code
       if (response.status === 401) {
         const errCode = toErrorCode(401, undefined, bodyText);
+        const meta = BaseHttpTransport.parseErrorMeta(bodyText, response.status);
         throw new DomainClientError(
           errCode === "AUTH_REQUIRED" ? "未登录或会话已过期" :
-          errCode === "AUTH_FAILED" ? "登录失败，用户名或密码错误" :
+          errCode === "AUTH_FAILED" || errCode === "INVALID_CREDENTIALS" ? "登录失败，用户名或密码错误" :
           "Session expired",
-          errCode, 401);
+          errCode, 401, undefined, meta);
       }
       if (response.status === 429) {
         // V1.1.0（P1-3 闭环）：429 不再丢弃 body/headers——解析 retryAfterSeconds 挂错误扩展字段，
@@ -119,12 +129,14 @@ export abstract class BaseHttpTransport implements Transport {
         // 状态码保持固定 RATE_LIMITED 映射（与 body `rate_limited`/`TICKET_RATE_LIMITED` 语义等价，
         // 不改变既有 retryOn/RATE_LIMITED 行为）；SDK 不自动重试 429（RATE_LIMITED 不在默认 retryOn）。
         const retryAfterSeconds = BaseHttpTransport.parseRetryAfter(bodyText, response.headers);
-        throw new DomainClientError("Rate limited", "RATE_LIMITED", undefined, retryAfterSeconds);
+        const meta = BaseHttpTransport.parseErrorMeta(bodyText, response.status);
+        throw new DomainClientError("Rate limited", "RATE_LIMITED", undefined, retryAfterSeconds, meta);
       }
       if (!response.ok) {
         // V1.0.15: 传入 bodyText 供 toErrorCode 开放业务码透传（400/403 的 {"error":"<code>"} 此前被丢弃恒 UNKNOWN）
         const errCode = toErrorCode(response.status, undefined, bodyText);
-        throw new DomainClientError(`HTTP ${response.status}`, errCode);
+        const meta = BaseHttpTransport.parseErrorMeta(bodyText, response.status);
+        throw new DomainClientError(`HTTP ${response.status}`, errCode, undefined, undefined, meta);
       }
 
       const json = JSON.parse(bodyText);
@@ -166,6 +178,40 @@ export abstract class BaseHttpTransport implements Transport {
    */
   protected extractEvents(_json: unknown, _headers: Headers): RpcEventData[] | undefined {
     return undefined;
+  }
+
+  // ── v4.10.169 (G14/G5) helpers ──────────────────────────────────────────
+
+  /** 解析租户传播值（三态：undefined/null 不发送；number/string 发送）。 */
+  protected resolveTenantId(): string | undefined {
+    const raw = this.options.tenantIdProvider
+      ? this.options.tenantIdProvider()
+      : this.options.tenantId;
+    if (raw === undefined || raw === null) return undefined;
+    const text = String(raw).trim();
+    return text.length > 0 ? text : undefined;
+  }
+
+  /** 从 ProblemDetails 响应体解析错误信封字段（translationKey/messageArgs/traceId；details=body）。 */
+  protected static parseErrorMeta(
+    bodyText: string,
+    httpStatus: number,
+  ): DomainClientErrorMeta {
+    const meta: DomainClientErrorMeta = { httpStatus };
+    if (!bodyText) return meta;
+    try {
+      const body = JSON.parse(bodyText) as Record<string, unknown>;
+      if (typeof body.translationKey === "string" && body.translationKey.length > 0)
+        meta.translationKey = body.translationKey;
+      if (Array.isArray(body.messageArgs))
+        meta.messageArgs = body.messageArgs;
+      if (typeof body.traceId === "string" && body.traceId.length > 0)
+        meta.traceId = body.traceId;
+      meta.details = body;
+    } catch {
+      // 非 JSON body（纯文本）——仅保留 httpStatus
+    }
+    return meta;
   }
 
   // ── Retry machinery ──────────────────────────────────────────────────────

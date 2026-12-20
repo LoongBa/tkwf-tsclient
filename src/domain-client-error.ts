@@ -17,6 +17,20 @@ export type ErrorCode =
   | "EXTERNAL_LOGIN_FAILED"
   | "JWT_SESSION_INVALID";
 
+/** 错误信封附加字段（v4.10.169 / ADR152 G5：GraphQL extensions / REST ProblemDetails 双通道解析） */
+export interface DomainClientErrorMeta {
+  /** 语言中性消息键（GraphQL extensions.translationKey / ProblemDetails translationKey） */
+  translationKey?: string;
+  /** 本地化格式化参数（messageArgs） */
+  messageArgs?: unknown[];
+  /** 服务端错误关联 ID（与 CorrelationIdMiddleware / ICorrelationIdProvider 单源） */
+  traceId?: string;
+  /** HTTP 状态码（REST 通道；GraphQL 为响应 HTTP 状态） */
+  httpStatus?: number;
+  /** 原始错误详情（GraphQL errors 数组 / ProblemDetails body） */
+  details?: unknown;
+}
+
 /** Base error class for all RPC errors */
 export class DomainClientError extends Error {
   readonly code: ErrorCode;
@@ -25,12 +39,23 @@ export class DomainClientError extends Error {
    *  平台端点读 `Retry-After` 响应头（秒或 HTTP-date）。未命中（无 body/头字段）为 undefined。
    *  供调用方驱动倒计时（send-code 429 场景），SDK 不自动重试（RATE_LIMITED 不在默认 retryOn）。 */
   readonly retryAfterSeconds?: number;
+  /** v4.10.169 (G5): 语言中性消息键 */
+  readonly translationKey?: string;
+  /** v4.10.169 (G5): 本地化格式化参数 */
+  readonly messageArgs?: unknown[];
+  /** v4.10.169 (G5): 服务端错误关联 ID（traceId 单源，见 ADR150） */
+  readonly traceId?: string;
+  /** v4.10.169 (G5): HTTP 状态码 */
+  readonly httpStatus?: number;
+  /** v4.10.169 (G5): 原始错误详情 */
+  readonly details?: unknown;
 
   constructor(
     message: string,
     code: ErrorCode,
     cause?: unknown,
     retryAfterSeconds?: number,
+    meta?: DomainClientErrorMeta,
   ) {
     super(message);
     this.name = "DomainClientError";
@@ -41,6 +66,18 @@ export class DomainClientError extends Error {
     } else if (cause instanceof DomainClientError && cause.retryAfterSeconds !== undefined) {
       this.retryAfterSeconds = cause.retryAfterSeconds;
     }
+    // v4.10.169 (G5): 信封字段从 meta 解析；未显式提供时从 cause 继承（保留原始错误信息链）
+    const causeMeta = cause instanceof DomainClientError ? cause : undefined;
+    const translationKey = meta?.translationKey ?? causeMeta?.translationKey;
+    const messageArgs = meta?.messageArgs ?? causeMeta?.messageArgs;
+    const traceId = meta?.traceId ?? causeMeta?.traceId;
+    const httpStatus = meta?.httpStatus ?? causeMeta?.httpStatus;
+    const details = meta?.details ?? causeMeta?.details;
+    if (translationKey !== undefined) this.translationKey = translationKey;
+    if (messageArgs !== undefined) this.messageArgs = messageArgs;
+    if (traceId !== undefined) this.traceId = traceId;
+    if (httpStatus !== undefined) this.httpStatus = httpStatus;
+    if (details !== undefined) this.details = details;
   }
 }
 
@@ -48,8 +85,6 @@ export class DomainClientError extends Error {
 const SERVER_CODE_MAP: Record<string, ErrorCode> = {
   // Generated server codes (from DomainException.ErrorCodes)
   ...GeneratedServerCodeMap,
-  // Legacy mapping: old servers send AUTH_FAILED for session expiration
-  AUTH_FAILED: "AUTH_EXPIRED",
   // Server extensions.code aliases
   TIMEOUT: "TIMEOUT",
 };
@@ -62,12 +97,14 @@ export function toErrorCode(
 ): ErrorCode {
   // HTTP status takes priority (wire-level errors before business-logic errors)
   if (status === 401) {
-    // Try to distinguish AUTH_REQUIRED vs AUTH_FAILED from response body
+    // v4.10.169 (ADR152 G1+M1): 401 body errorCode **通用透传**（AUTH_REQUIRED/AUTH_FAILED/
+    // INVALID_CREDENTIALS/开放业务码…），缺失或解析失败才兜底 AUTH_EXPIRED。
     if (responseBody) {
       try {
         const body = JSON.parse(responseBody);
-        if (body.errorCode === "AUTH_FAILED") return "AUTH_FAILED";
-        if (body.errorCode === "AUTH_REQUIRED") return "AUTH_REQUIRED";
+        if (typeof body?.errorCode === "string" && body.errorCode.length > 0) {
+          return body.errorCode as ErrorCode;
+        }
       } catch { /* ignore parse errors */ }
     }
     return "AUTH_EXPIRED";
