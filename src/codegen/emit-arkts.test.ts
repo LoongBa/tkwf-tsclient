@@ -108,6 +108,7 @@ describe("ArkTS emitter (shared IR -> 9 contract files)", () => {
       expect(text.startsWith(`// GENERATED — DO NOT EDIT. generator=${ARKTS_CODEGEN_GENERATOR} v${ARKTS_CODEGEN_VERSION} schemaHash=${ir.schemaHash}`)).toBe(true);
       expect(text).toContain(`// contractHash=${ir.contractHash} domain=${ir.domain}`);
       expect(text.endsWith("\n")).toBe(true);
+      expect(text.endsWith("\n\n")).toBe(false);
       expect(text.includes("\r")).toBe(false);
     }
     expect(out["enums.ets"]).toContain("export enum PaymentLogStatus");
@@ -163,6 +164,36 @@ describe("ArkTS emitter (shared IR -> 9 contract files)", () => {
 
     const second = renderArktsContract(ir);
     for (const name of ARKTS_CONTRACT_FILES) expect(second[name]).toBe(out[name]);
+    const reordered: ContractIR = {
+      ...ir,
+      operations: [...ir.operations].reverse(),
+      types: [...ir.types].reverse(),
+      enums: [...ir.enums].reverse(),
+      queryableEntities: [...ir.queryableEntities].reverse(),
+    };
+    expect(renderArktsContract(reordered)).toEqual(out);
+  });
+
+  const dmpIrPath = process.env.TKWF_DMP_MERCHANT_IR ?? "F:\\LoongBa_Git\\DMP-Lite\\.TKWF\\merchant\\contract.ir.json";
+  const dmpIrExists = existsSync(dmpIrPath);
+  if (!dmpIrExists) console.warn(`[emit-arkts.test] skip DMP real IR test: not found ${dmpIrPath}`);
+  (dmpIrExists ? it : it.skip)("emits the DMP-Lite real merchant IR deterministically (197 ops / 421 types)", () => {
+    const ir = JSON.parse(readFileSync(dmpIrPath, "utf8")) as ContractIR;
+    const out = renderArktsContract(ir);
+    expect(Object.keys(out).sort()).toEqual([...ARKTS_CONTRACT_FILES].sort());
+    expect(out["manifest.ets"]).toContain("static readonly operationCount: number = 197;");
+    expect(out["manifest.ets"]).toContain("static readonly typeCount: number = 421;");
+    expect(out["manifest.ets"]).toContain("static readonly enumCount: number = 38;");
+    expect(out["manifest.ets"]).toContain("static readonly queryableEntityCount: number = 18;");
+    expect(out["manifest.ets"]).toContain("'operationMethod:StoreRankingView_aggregate': 'storeRankingViewAggregate'");
+    expect(out["manifest.ets"]).toContain("'field:StringOperationFilterInput.in': 'in_'");
+    expect(out["query_builders.ets"]).toContain("get id(): LongFieldOperators<StoreRankingViewFields>");
+    expect(out["services.ets"]).toContain("storeRankingViewAggregate(");
+    expect(out["inputs.ets"]).toContain("in_?:");
+    expect(out["inputs.ets"]).toContain("out['in'] = value.in_;");
+    expect(out["models.ets"]).toContain("readonly type_: string | null;");
+    expect(out["models.ets"]).not.toContain("readonly toDto:");
+    expect(renderArktsContract(ir)).toEqual(out);
   });
 
   it("keeps additive IR fields absent for parity IR (byte stable compatibility)", async () => {
@@ -263,6 +294,7 @@ describe("ArkTS emitter (shared IR -> 9 contract files)", () => {
     expect(services).toContain("export class ClassService extends TkwfService");
     expect(services).toContain("storeRankingViewAggregate(");
     expect(services).toContain("class_(");
+    expect(services).toContain("args: Class_Args");
     expect(services).toContain("TkwfOperations.StoreRankingView_aggregate");
     expect(services).toContain("TkwfOperations.class_");
     expect(services).toContain("from?: string | null");
@@ -280,6 +312,44 @@ describe("ArkTS emitter (shared IR -> 9 contract files)", () => {
     expect(manifest).toContain("'arg:StoreRankingView_aggregate.type': 'type_'");
     expect(manifest).toContain("'arg:class.in': 'in_'");
     expect(manifest).toContain("'queryField:Thing.type': 'type_'");
+  });
+
+  it("escapes extra type names (class/TkwfHost/leading underscore) and normalizes get_user with Args from method name", () => {
+    const ir = baseIr({
+      types: [
+        { name: "class", kind: "object", fields: [{ name: "id", gqlType: "Int", isNonNull: true, isList: false, isScalar: true }] },
+        { name: "TkwfHost", kind: "object", fields: [{ name: "id", gqlType: "Int", isNonNull: true, isList: false, isScalar: true }] },
+        { name: "_Hidden", kind: "object", fields: [{ name: "id", gqlType: "Int", isNonNull: true, isList: false, isScalar: true }] },
+      ],
+      operations: [
+        {
+          field: "get_user",
+          kind: "query",
+          service: "class",
+          args: [{ name: "id", gqlType: "Int", isNonNull: true, isList: false, variableType: "Int!" }],
+          returnType: "class",
+          returnIsList: false,
+          returnIsNonNull: true,
+          variableTypes: { id: "Int!" },
+        },
+      ],
+      queryableEntities: [],
+    });
+    const out = renderArktsContract(ir);
+    const models = out["models.ets"];
+    expect(models).toContain("export class classModel {");
+    expect(models).toContain("export class TkwfHostModel {");
+    expect(models).toContain("export class x_HiddenModel {");
+    const services = out["services.ets"];
+    expect(services).toContain("export class ClassService extends TkwfService");
+    expect(services).toContain("getUser(");
+    expect(services).toContain("args: GetUserArgs");
+    expect(services).toContain("TkwfOperations.get_user");
+    const manifest = out["manifest.ets"];
+    expect(manifest).toContain("'type:class': 'classModel'");
+    expect(manifest).toContain("'type:TkwfHost': 'TkwfHostModel'");
+    expect(manifest).toContain("'type:_Hidden': 'x_HiddenModel'");
+    expect(manifest).toContain("'operationMethod:get_user': 'getUser'");
   });
 
   it("supports config.scalars overrides (built-in + custom tokens) across readers/encoders/operators", () => {
@@ -389,6 +459,9 @@ describe("ArkTS emitter (shared IR -> 9 contract files)", () => {
     expectEmitFailure(mutateIr((ir) => { ir.operations.push({ ...ir.operations[0] }); }), ["重复操作名", "ping"]);
     expectEmitFailure(mutateIr((ir) => { ir.types.push({ ...ir.types[0] }); }), ["同名类型冲突", "Item"]);
     expectEmitFailure(mutateIr((ir) => { (ir as { scalars?: Record<string, string> }).scalars = { Decimal: "Date" }; }), ["config.scalars", "Decimal"]);
+    expectEmitFailure(mutateIr((ir) => { (ir as { scalars?: Record<string, string> }).scalars = { Status: "string" }; }), ["config.scalars", "Status"]);
+    expectEmitFailure(mutateIr((ir) => { (ir.types[0] as { implements?: unknown }).implements = "Node"; }), ["implements", "Item"]);
+    expectEmitFailure(mutateIr((ir) => { (ir.types[0].fields[0] as { isList: unknown }).isList = "yes"; }), ["isList", "id"]);
     expectEmitFailure(mutateIr((ir) => { (ir.operations[0] as { nestedList?: boolean }).nestedList = true; }), ["嵌套列表", "ping"]);
     expectEmitFailure(mutateIr((ir) => {
       ir.operations = [
@@ -527,6 +600,10 @@ describe("ArkTS error-codes emitter", () => {
       [{ schemaVersion: 2, codes: [{ name: "NotFound", code: "NOT_FOUND" }, { name: "NotFound", code: "OTHER" }] }, /重复 name/],
       [{ schemaVersion: 2, codes: [{ name: "NotFound", code: "NOT_FOUND" }, { name: "Other", code: "NOT_FOUND" }] }, /重复 code/],
       [{ schemaVersion: 2, codes: [{ name: "class", code: "CLASS" }] }, /合法标识符|保留/],
+      [{ schemaVersion: 2, codes: [{ name: "All", code: "ALL" }] }, /固定成员/],
+      [{ schemaVersion: 2, codes: [{ name: "ServerCodeMap", code: "SERVER_CODE_MAP" }] }, /固定成员/],
+      [{ schemaVersion: 2, codes: [{ name: "Constructor", code: "CONSTRUCTOR" }] }, /固定成员/],
+      [{ schemaVersion: 2, codes: [{ name: "ToString", code: "TO_STRING" }] }, /固定成员/],
     ];
     for (const [input, pattern] of bads) {
       expect(() => renderArktsServerErrorCodes(input)).toThrow(ArktsEmitError);
@@ -576,11 +653,18 @@ describe("tkwf-contract ArkTS CLI (emit-arkts / emit-arkts-error-codes)", () => 
 
     const foreign = join(outDir, "foreign.ets");
     writeFileSync(foreign, "export class Foreign {}\n", "utf8");
+    const beforeForeignFailure = readFileSync(modelsPath, "utf8");
     await expect(runCli(["emit-arkts", "--ir", irPath, "--out", outDir])).rejects.toThrow(/保留非本生成器生成的文件/);
     expect(existsSync(foreign)).toBe(true);
+    expect(readFileSync(modelsPath, "utf8")).toBe(beforeForeignFailure);
     rmSync(foreign);
 
+    const fileOut = join(root, "not-a-dir.txt");
+    writeFileSync(fileOut, "x", "utf8");
+    await expect(runCli(["emit-arkts", "--ir", irPath, "--out", fileOut])).rejects.toThrow(/不是目录/);
     await expect(runCli(["emit-arkts", "--ir", irPath, "--out", outDir, "--config", "x.json"])).rejects.toThrow(/不支持选项 --config/);
+    await expect(runCli(["emit-arkts", "--ir", irPath, "--ir", irPath, "--out", outDir])).rejects.toThrow(/重复选项.*--ir/);
+    await expect(runCli(["emit-arkts", "--out", outDir])).rejects.toThrow(/缺少必填选项 --ir/);
     await expect(runCli(["emit-arkts", "--ir", join(root, "missing.json"), "--out", outDir])).rejects.toThrow(/不存在/);
   });
 

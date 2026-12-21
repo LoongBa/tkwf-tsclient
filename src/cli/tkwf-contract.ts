@@ -216,28 +216,26 @@ function runEmitArkts(args: string[]): void {
   if (existsSync(outDir) && !statSync(outDir).isDirectory()) {
     throw new Error(`[tkwf-contract] emit-arkts 输出路径不是目录：${outDir}`);
   }
-  if (!existsSync(outDir)) mkdirSync(outDir, { recursive: true });
-  for (const name of names) writeFileSync(join(outDir, name), files[name], "utf8");
-
   const expectedSet = new Set(names);
-  const removed: string[] = [];
   const foreign: string[] = [];
-  for (const name of readdirSync(outDir).sort()) {
-    if (!name.endsWith(".ets") || expectedSet.has(name)) continue;
-    const filePath = join(outDir, name);
-    if (!statSync(filePath).isFile()) continue;
-    const head = readFileSync(filePath, "utf8").slice(0, 512);
-    if (head.includes("GENERATED — DO NOT EDIT. generator=tkwf_arkts_codegen")) {
-      rmSync(filePath);
-      removed.push(name);
-    } else {
-      foreign.push(name);
+  const staleOwned: string[] = [];
+  if (existsSync(outDir)) {
+    for (const name of readdirSync(outDir).sort()) {
+      if (!name.endsWith(".ets") || expectedSet.has(name)) continue;
+      const filePath = join(outDir, name);
+      if (!statSync(filePath).isFile()) continue;
+      const head = readFileSync(filePath, "utf8").slice(0, 512);
+      if (head.includes("GENERATED — DO NOT EDIT. generator=tkwf_arkts_codegen")) staleOwned.push(name);
+      else foreign.push(name);
     }
   }
-  if (removed.length > 0) console.log(`[tkwf-contract] emit-arkts: 已清理过期生成物 ${removed.join("、")}`);
   if (foreign.length > 0) {
-    throw new Error(`[tkwf-contract] emit-arkts：保留非本生成器生成的文件（未删除）：${foreign.join("、")}；请手工确认 --out 目录`);
+    throw new Error(`[tkwf-contract] emit-arkts：保留非本生成器生成的文件（未删除）：${foreign.join("、")}；请手工确认 --out 目录（未写入任何文件）`);
   }
+  if (!existsSync(outDir)) mkdirSync(outDir, { recursive: true });
+  for (const name of names) writeFileSync(join(outDir, name), files[name], "utf8");
+  for (const name of staleOwned) rmSync(join(outDir, name));
+  if (staleOwned.length > 0) console.log(`[tkwf-contract] emit-arkts: 已清理过期生成物 ${staleOwned.join("、")}`);
   console.log(`[tkwf-contract] ArkTS contract OK: ${names.length} files → ${outDir}`);
 }
 

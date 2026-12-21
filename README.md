@@ -398,7 +398,9 @@ Tkwf.configure("default", {
 - 契约源：框架导出的 `.TKWF/{域}/{schema.graphql,api-contract.json,error-codes.json}` + 消费方 `tkwf-codegen.json`；
 - `tkwf-contract extract ... --out .TKWF/{域}/contract.ir.json`（共享抽取器，复合 `contractHash`）；
 - `tkwf-contract emit --ir .TKWF/{域}/contract.ir.json --out src/gql/ts-client.g.ts --doc-out .TKWF/{域}/GraphQL_Api.md [--check]`（IR 渲染，`--check` 逐字节门禁）；
-- `tkwf-contract error-codes --error-codes contracts/error-codes.json --out src/generated/error-codes.ts [--check]`（错误码单源生成，`clientOnly` 不进 `SERVER_CODE_MAP`）。
+- `tkwf-contract error-codes --error-codes contracts/error-codes.json --out src/generated/error-codes.ts [--check]`（错误码单源生成，`clientOnly` 不进 `SERVER_CODE_MAP`）；
+- `tkwf-contract emit-arkts --ir .TKWF/{域}/contract.ir.json --out <dir> [--check]`（共享 IR → ArkTS 契约 9 文件：`enums/models/inputs/operations/services/query_builders/api/manifest/Index.ets`；目录逐字节门禁 + 只清带本生成器 marker 过期文件；不读 `--config`）；
+- `tkwf-contract emit-arkts-error-codes --error-codes contracts/error-codes.json --out <file> [--check]`（ArkTS `TkwfServerErrorCodes` 生成，`clientOnly` 不进 `serverCodeMap`）。
 
 消费端 `scripts/gen-ts-client.ts` 应是薄封装；`operationKinds` 等直接从 `ts-client.g.ts` 导入展开，不再手写派生。旧 `src/codegen` 深链与 `graphql-api-doc.ts` 已移除。
 

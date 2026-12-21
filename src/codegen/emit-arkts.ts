@@ -284,7 +284,7 @@ function finalizeBuilder(b: FileBuilder, ir: ContractIR, forceBlank = true): str
   }
   if (forceBlank || b.lines.length > 0) lines.push("");
   lines.push(...b.lines);
-  if (lines.length === 0 || lines[lines.length - 1] !== "") lines.push("");
+  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
   return lines.join("\n") + "\n";
 }
 
@@ -407,6 +407,9 @@ const MODEL_MEMBER_RESERVED = new Set([
 ]);
 const INPUT_MEMBER_RESERVED = new Set([...ARKTS_RESERVED_WORDS, "constructor"]);
 const API_MEMBER_RESERVED = new Set([...ARKTS_RESERVED_WORDS, "context", "fromHost", "constructor"]);
+const ERROR_CODE_MEMBER_RESERVED = new Set([
+  ...ARKTS_RESERVED_WORDS, "all", "serverCodeMap", "constructor", "toString",
+]);
 
 function uniqueMember(base: string, reserved: Set<string>, used: Set<string>, ownerName?: string): string {
   let candidate = sanitizeIdent(base);
@@ -430,6 +433,12 @@ function allocateFields(
   const kept = fields.filter((f) => !SKIP_METHODS.has(f.name));
   for (const f of kept) {
     if (!validGraphQLName(f.name)) fail(ctx, `非法字段名 "${String(f.name)}"`, `type=${typeName}; field=${String(f.name)}`);
+    if (typeof f.gqlType !== "string" || !f.gqlType.trim()) {
+      fail({ ...ctx, type: typeName, field: f.name }, "字段缺少 gqlType", `gqlType=${JSON.stringify(f.gqlType)}`);
+    }
+    if (typeof f.isList !== "boolean" || typeof f.isNonNull !== "boolean") {
+      fail({ ...ctx, type: typeName, field: f.name }, "字段 isList/isNonNull 必须为 boolean", `isList=${JSON.stringify(f.isList)}; isNonNull=${JSON.stringify(f.isNonNull)}`);
+    }
     if (f.nestedList === true) {
       fail({ ...ctx, type: typeName, field: f.name }, "嵌套列表（list depth > 1）不支持", `nestedList=true; gqlType=${String(f.gqlType)}`);
     }
@@ -438,9 +447,6 @@ function allocateFields(
     }
     if (f.listElemNonNull !== undefined && f.isList !== true) {
       fail({ ...ctx, type: typeName, field: f.name }, "listElemNonNull 出现在非列表字段（可空性模糊）", `isList=${String(f.isList)}; listElemNonNull=${JSON.stringify(f.listElemNonNull)}`);
-    }
-    if (f.gqlType === f.name) {
-      // allowed; self-reference type is handled by resolve
     }
   }
   const used = new Set<string>();
@@ -463,8 +469,7 @@ function allocateFields(
     const plan: FieldPlan = { wireName: f.name, generatedName: gen, field: f };
     result.push(plan);
     if (gen !== f.name) {
-      const key = reserved.has(f.name) || sanitizeIdent(f.name) !== f.name ? `field:${typeName}.${f.name}` : `field:${typeName}.${f.name}`;
-      aliases.set(key, gen);
+      aliases.set(`field:${typeName}.${f.name}`, gen);
     }
   }
   return result;
@@ -643,8 +648,13 @@ function buildPlan(ir: ContractIR): Plan {
     if (t.kind === "interface") {
       fail({ domain, type: t.name }, "interface 类型不支持（ArkTS 无结构类型/多态）", `kind=interface`);
     }
-    if (Array.isArray(t.implements) && t.implements.length > 0) {
-      fail({ domain, type: t.name }, "interface 实现（implements）不支持", `implements=${t.implements.join("&")}`);
+    if (t.implements !== undefined) {
+      if (!Array.isArray(t.implements) || t.implements.some((x) => typeof x !== "string" || !x.trim())) {
+        fail({ domain, type: t.name }, "implements 必须为非空字符串数组", `implements=${JSON.stringify(t.implements)}`);
+      }
+      if (t.implements.length > 0) {
+        fail({ domain, type: t.name }, "interface 实现（implements）不支持", `implements=${t.implements.join("&")}`);
+      }
     }
     if (t.oneOf === true) {
       fail({ domain, type: t.name }, "@OneOf 输入类型不支持", `oneOf=true; kind=${t.kind}`);
@@ -673,6 +683,11 @@ function buildPlan(ir: ContractIR): Plan {
       seenWire.add(v);
     }
     enumsByName.set(e.name, e);
+  }
+  for (const key of scalars.keys()) {
+    if (typesByName.has(key) || enumsByName.has(key)) {
+      fail({ domain, type: key }, "config.scalars 键与 IR 类型/枚举同名（会遮蔽类型，禁止）", `scalars key=${key}; existing=type/enum`);
+    }
   }
 
   // operations structural validation
@@ -903,18 +918,10 @@ function buildPlan(ir: ContractIR): Plan {
     const className = claimTopLevel(`${base}Service`, `服务 "${group}" 类`, { domain, operation: servicesByGroup.get(group)![0].field });
     serviceClassByGroup.set(group, className);
   }
-  // args interface names + service plans
-  const argsInterfaceByOp = new Map<string, string>();
-  for (const op of sortedOps) {
-    if (op.args.length === 0) continue;
-    const methodBase = lowerCamelFromSnake(op.field) || op.field;
-    const pref = `${upperFirst(methodBase)}Args`;
-    argsInterfaceByOp.set(op.field, claimTopLevel(pref, `操作 "${op.field}" Args 接口`, { domain, operation: op.field }));
-  }
+  // final method names first (escaped per service), then Args interface names derive from them
+  const methodNamesByOp = new Map<string, string>();
   for (const group of serviceGroups) {
-    const className = serviceClassByGroup.get(group)!;
     const usedMethods = new Set<string>();
-    const ops: OperationPlan[] = [];
     for (const op of servicesByGroup.get(group)!) {
       let methodBase = lowerCamelFromSnake(op.field);
       if (!methodBase) fail({ domain, operation: op.field }, "操作名无法生成方法名", `field=${op.field}`);
@@ -923,6 +930,21 @@ function buildPlan(ir: ContractIR): Plan {
       while (usedMethods.has(method)) method = method + "_";
       usedMethods.add(method);
       if (method !== op.field) aliases.set(`operationMethod:${op.field}`, method);
+      methodNamesByOp.set(op.field, method);
+    }
+  }
+  const argsInterfaceByOp = new Map<string, string>();
+  for (const op of sortedOps) {
+    if (op.args.length === 0) continue;
+    const method = methodNamesByOp.get(op.field)!;
+    const pref = `${upperFirst(method)}Args`;
+    argsInterfaceByOp.set(op.field, claimTopLevel(pref, `操作 "${op.field}" Args 接口`, { domain, operation: op.field }));
+  }
+  for (const group of serviceGroups) {
+    const className = serviceClassByGroup.get(group)!;
+    const ops: OperationPlan[] = [];
+    for (const op of servicesByGroup.get(group)!) {
+      const method = methodNamesByOp.get(op.field)!;
       const argReserved = new Set([...INPUT_MEMBER_RESERVED]);
       const args = allocateArgs(op, argReserved, aliases, { domain, operation: op.field });
       ops.push({
@@ -2084,8 +2106,8 @@ export function renderArktsServerErrorCodes(errorCodes: ErrorCodesLike): string 
     if (typeof c.code !== "string" || !/^[A-Z][A-Z0-9_]*$/.test(c.code)) {
       throw new ArktsEmitError(`[tkwf-arkts] domain=- operation=- type=- field=-: error-codes code "${String(c.code)}" 非法（须 UPPER_SNAKE_CASE）(evidence: name=${c.name}; code=${JSON.stringify(c.code)})`);
     }
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(c.name) || ARKTS_RESERVED_WORDS.has(lowerFirst(c.name))) {
-      throw new ArktsEmitError(`[tkwf-arkts] domain=- operation=- type=- field=-: error-codes name "${c.name}" 不是可生成常量名的合法标识符 (evidence: name=${c.name}; code=${c.code})`);
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(c.name) || ERROR_CODE_MEMBER_RESERVED.has(lowerFirst(c.name))) {
+      throw new ArktsEmitError(`[tkwf-arkts] domain=- operation=- type=- field=-: error-codes name "${c.name}" 不是可生成常量名的合法标识符或与固定成员冲突 (evidence: name=${c.name}; code=${c.code})`);
     }
     if (c.clientOnly !== undefined && typeof c.clientOnly !== "boolean") {
       throw new ArktsEmitError(`[tkwf-arkts] domain=- operation=- type=- field=-: error-codes clientOnly 必须为 boolean (evidence: name=${c.name}; clientOnly=${JSON.stringify(c.clientOnly)})`);
