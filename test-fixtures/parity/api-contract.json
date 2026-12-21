@@ -3,17 +3,17 @@
   "sourceHash": "sha256:parity",
   "domain": "merchant",
   "controllers": [
-    { "name": "SystemController", "methods": [ { "name": "Ping", "graphqlField": "ping", "isExposed": true, "exposeGraphQL": true, "apiType": "Query", "restMethod": "GET", "restRoute": "/ping", "moduleKey": "", "moduleDefaultPrefix": "", "parameterBindings": [] } ] },
-    { "name": "PaymentLogQueryController", "methods": [
-      { "name": "PaymentLog", "graphqlField": "paymentLog", "isExposed": true, "exposeGraphQL": true, "apiType": "Query", "restMethod": "", "restRoute": "", "moduleKey": "", "moduleDefaultPrefix": "", "parameterBindings": [] },
-      { "name": "ListPaymentLogs", "graphqlField": "listPaymentLogs", "isExposed": true, "exposeGraphQL": true, "apiType": "Query", "restMethod": "", "restRoute": "", "moduleKey": "", "moduleDefaultPrefix": "", "parameterBindings": [] }
+    { "name": "SystemController", "moduleKey": "", "moduleDefaultPrefix": "", "methods": [ { "name": "Ping", "graphqlField": "ping", "isExposed": true, "exposeGraphQL": true, "apiType": "Query", "restMethod": "GET", "restRoute": "/ping", "parameterBindings": [] } ] },
+    { "name": "PaymentLogQueryController", "moduleKey": "", "moduleDefaultPrefix": "", "methods": [
+      { "name": "PaymentLog", "graphqlField": "paymentLog", "isExposed": true, "exposeGraphQL": true, "apiType": "Query", "restMethod": "", "restRoute": "", "parameterBindings": [] },
+      { "name": "ListPaymentLogs", "graphqlField": "listPaymentLogs", "isExposed": true, "exposeGraphQL": true, "apiType": "Query", "restMethod": "", "restRoute": "", "parameterBindings": [] }
     ] },
-    { "name": "ChannelConfigController", "methods": [
-      { "name": "GetChannelConfigs", "graphqlField": "getChannelConfigs", "isExposed": true, "exposeGraphQL": true, "apiType": "Query", "restMethod": "GET", "restRoute": "/channel-configs", "moduleKey": "", "moduleDefaultPrefix": "", "parameterBindings": [] }
+    { "name": "ChannelConfigController", "moduleKey": "", "moduleDefaultPrefix": "", "methods": [
+      { "name": "GetChannelConfigs", "graphqlField": "getChannelConfigs", "isExposed": true, "exposeGraphQL": true, "apiType": "Query", "restMethod": "GET", "restRoute": "/channel-configs", "parameterBindings": [] }
     ] },
-    { "name": "AuthController", "methods": [
-      { "name": "LoginByPassword", "graphqlField": "loginByPassword", "isExposed": true, "exposeGraphQL": true, "apiType": "Mutation", "restMethod": "POST", "restRoute": "/auth/login", "moduleKey": "", "moduleDefaultPrefix": "", "parameterBindings": [] },
-      { "name": "Risky", "graphqlField": "risky", "isExposed": true, "exposeGraphQL": true, "apiType": "Mutation", "restMethod": "", "restRoute": "", "moduleKey": "", "moduleDefaultPrefix": "", "parameterBindings": [] }
+    { "name": "AuthController", "moduleKey": "AuthCenter", "moduleDefaultPrefix": "auth", "methods": [
+      { "name": "LoginByPassword", "graphqlField": "loginByPassword", "isExposed": true, "exposeGraphQL": true, "apiType": "Mutation", "restMethod": "POST", "restRoute": "/login", "parameterBindings": [ { "name": "input", "source": "Body", "wireName": "request", "isBodyWrapper": false } ] },
+      { "name": "Risky", "graphqlField": "risky", "isExposed": true, "exposeGraphQL": true, "apiType": "Mutation", "restMethod": "", "restRoute": "", "parameterBindings": [] }
     ] }
   ]
 }

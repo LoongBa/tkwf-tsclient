@@ -5,6 +5,8 @@ TypeScript Domain 客户端 SDK，为 [TKWF](https://github.com/LoongBa/TKW.Fram
 
 > **Related repositories**: Dart/Flutter client [`LoongBa/tkwf-dart-client`](https://github.com/LoongBa/tkwf-dart-client) · ArkTS/HarmonyOS client [`LoongBa/tkwf-arkts-client`](https://github.com/LoongBa/tkwf-arkts-client) · Shared contract IR (`contract.ir.json`) is extracted by this package's `tkwf-contract` CLI; TS emitter, Dart emitter (in the Dart repo) and ArkTS emitter (`emit-arkts`) all render that same IR.
 >
+> **v4.10.174**: `@tkwf/tsclient` **1.5.0** — REST metadata consumption from contract IR: generated `restOperations` (`TkwfRestOperationMeta`) drives `RestTransport` (method/route placeholders/module prefix/bindings); new `restOperations` + `restModulePrefixes` options on `RestTransport`/`DomainHostClient`; **breaking**: missing REST metadata now fails loud `INVALID_ARGUMENT` (no implicit `{pathPrefix}/{field}` fallback), `explicitBodyQueries`/`restExplicitBodyQueries` removed (GET/HEAD + non-empty body fails loud; fetch rejects GET bodies), `IsBodyWrapper=true` and multi-Body fail loud; explicit `urlMap` escape hatch still kept (meta path override still uses meta method/bindings/Query; legacy no-meta escape keeps old behavior). Dart manifest gains `restOperations`, ArkTS manifest gains structured `restOperations`; Dart/ArkTS runtimes stay fail-loud.
+>
 > **v4.10.173**: `@tkwf/tsclient` **1.4.0** — unified per-call `TkwfCallOptions` (`signal` / `timeoutMs` / `tenantId` 三态 / `idempotencyKey` + TS `selection`/`variableTypes` 超集)。`ServiceProxy` 第二参数与生成服务接口 `options?: TkwfCallOptions`；`QueryBuilder` 终态方法（`toListAsync`/`toPageAsync`/`countAsync`/`toAggregateAsync`）增 `options?`；**破坏性**：`Transport.executeRawGraphQL` 位置 `signal` 已删除，签名改为 `(query, sessionKey?, bearerToken?, options?)`（`@tkwf/tsclient-mock` 同步 1.5.0）；`RpcQueryKey` 在调用级 `tenantId` 覆盖时追加租户段；`cross-sdk-vectors.json` `fixtureVersion: 3`。
 
 ---
@@ -181,52 +183,52 @@ const data = await user.query("getProducts", { page: 1 });
 const host = DomainHostClient.init("my-app", {
   endpoint: "http://localhost:5000",   // 后端 base URL
   transportType: "rest",               // 切换为 REST 协议
-  restPathPrefix: "/api",              // URL 前缀，默认 "/api"
+  restPathPrefix: "/api",              // 基础路径前缀，默认 "/api"
+  // v4.10.174: 契约 IR 生成的 REST 操作元数据（唯一权威源；无元数据默认 fail-loud）
+  restOperations: restOperations,      // import { restOperations } from "./contract/ts-client.g";
+  // 可选：运行期模块前缀覆盖（空串清除前缀；对齐 TKWF:Api:Modules:{Key}:Prefix）
+  restModulePrefixes: { AuthCenter: "auth" },
 });
-
-const user = host.GetGuest();
-
-// 查询 → GET  http://localhost:5000/api/getProducts?page=1
-const data = await user.query("getProducts", { page: 1 });
-
-// 变更 → POST http://localhost:5000/api/createProduct (JSON body)
-const result = await user.mutate("createProduct", { name: "test" });
 ```
 
-#### URL 映射规则
+#### REST 路由规则（v4.10.174 / ADR159）
 
-| 操作类型 | HTTP 方法 | URL 格式 |
-|----------|-----------|----------|
-| `query` | GET | `{url}{pathPrefix}/{field}?{variables}` |
-| `mutation` | POST | `{url}{pathPrefix}/{field}` (JSON body) |
-| `query` + `explicitBodyQueries` | GET | `{url}{pathPrefix}/{field}` (JSON body) |
+REST 请求完全由契约 IR 的 `operations[].rest` 元数据驱动（三端 emitter 输出，TS 生成常量 `restOperations`）：
 
-可通过 `restUrlMap` 覆盖特定字段的 URL 路径：
+- HTTP 方法来自 `meta.method`（封闭集 `GET/POST/PUT/PATCH/DELETE`）
+- 路径占位符来自 `Route` 绑定：`{name}` / `{name:int}` / `{name?}` / `{*path}` / `{name=fallback}`，值经 `encodeURIComponent`
+- `Query` 绑定按声明序追加查询串（`null`/`undefined` 跳过，键不编码，值编码）
+- `Body` 绑定取单参数值 JSON 序列化（`GET/HEAD` 带非空 body → `INVALID_ARGUMENT`；`IsBodyWrapper=true` 或多 `Body` → `INVALID_ARGUMENT`）
+- 前缀 = `restModulePrefixes[moduleKey] ?? moduleDefaultPrefix`；`subDomain*` 仅随元数据输出、运行期不消费（C-34）
+- 无元数据且无显式逃逸 → `INVALID_ARGUMENT`（错误消息含 `restOperations` 迁移提示）；`selection` 不映射 `?fields`（REST 不做字段投影）
+- `restUrlMap` 覆盖路径（宿主根路径，不叠前缀），但仍使用 meta method/bindings/Query 与占位符替换；无 meta 的 `restUrlMap` 为显式 legacy 逃逸口
+- 内置 `auth/sms/*` 短信门禁端点保留固定 POST 约定（SDK 内置能力，非契约操作）
+
+```typescript
+// 查询 → GET  http://localhost:5000/api/users?page=1（元数据声明 page Query 绑定）
+const data = await user.query("users", { page: 1 });
+
+// 变更 → POST http://localhost:5000/api/users（Body 绑定 input）
+const result = await user.mutate("createUser", { input: { name: "test" } });
+```
+
+显式路径覆盖（`restUrlMap`）仍按 meta 占位符/Query 执行：
 
 ```typescript
 const host = DomainHostClient.init("my-app", {
   endpoint: "http://localhost:5000",
   transportType: "rest",
+  restOperations,
   restUrlMap: {
     getUsers:        "/api/v2/merchant/users",
-    loginByPassword: "/auth/login",
+    loginByPassword: "/api/v2/auth/login",
   },
 });
 ```
 
-#### GET + JSON body（V4.9.19）
-
-当服务端 GET 端点使用 `[FromBody]` 绑定复杂 DTO 参数（SG2 生成的 REST 端点），客户端需配置 `restExplicitBodyQueries` 告知 RestTransport 对指定 query 字段发送 GET + JSON body：
-
-```typescript
-const host = DomainHostClient.init("my-app", {
-  endpoint: "http://localhost:5000",
-  transportType: "rest",
-  restExplicitBodyQueries: new Set(["getMyCoupons", "getClaimCenter", "getExchange"]),
-});
-```
-
-行为：variables 序列化为 JSON body（`Content-Type: application/json`），`?fields` 投影仍走 query string。
+> ⚠️ **迁移（v4.10.174 破坏性）**：旧版 `restExplicitBodyQueries`/`explicitBodyQueries` 已删除——真实
+> 浏览器/Node fetch 禁止 GET/HEAD 携带 body（旧旋钮实际不可用）。GET+Body 端点须改走 GraphQL 通道或
+> 调整服务端路由；无 `restOperations` 的旧约定路由不再自动推导。
 
 ---
 
@@ -711,10 +713,10 @@ interface Transport {
 
 ### RestTransport
 
-- `query` → `GET`，`mutation` → `POST`，与 C# `Domain.ApiClient.Rest` 命名约定一致
-- URL 格式：`{base}/{pathPrefix}/{field}`，默认 pathPrefix 为 `/api`
-- 支持 `urlMap` 字段级 URL 覆盖
-- 额外提供 `uploadFile()` 文件上传方法（独占，GraphQL 不支持）
+- 权威驱动：`restOperations`（契约 IR `operations[].rest` 生成常量）——方法/路由占位符/模块前缀/Route·Query·Body 绑定/失败语义见上文「REST 路由规则（v4.10.174 / ADR159）」
+- `restModulePrefixes` 运行期覆盖模块前缀；`restUrlMap`/`urlMap` 显式路径覆盖；无元数据且非显式逃逸/内置端点 → `INVALID_ARGUMENT`
+- 不做 REST 字段投影（`selection` 忽略；`?fields` 仅 legacy urlMap 逃逸边界保留）
+- 额外提供 `uploadFile()` 文件上传方法（独占，GraphQL 不支持；不经 rest meta 解析）
 
 ### 动态代理（ServiceProxy）
 

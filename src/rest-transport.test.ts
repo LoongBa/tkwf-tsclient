@@ -1,5 +1,40 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { RestTransport } from "./rest-transport";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { RestTransport, type RestTransportOptions, type TkwfRestOperationMeta } from "./rest-transport";
+
+interface RestVectorCase {
+  name: string;
+  field: string;
+  type: "query" | "mutation";
+  variables?: Record<string, unknown>;
+  selection?: string;
+  restModulePrefixes?: Record<string, string>;
+  restUrlMap?: Record<string, string>;
+  expectUrl?: string;
+  expectMethod?: string;
+  expectBody?: string | null;
+  expectContentType?: string | null;
+  expectError?: string;
+}
+
+interface RestFixture {
+  operations: Record<string, TkwfRestOperationMeta>;
+  cases: RestVectorCase[];
+}
+
+const REST_FIXTURE = JSON.parse(
+  readFileSync(fileURLToPath(new URL("../test-fixtures/rest/rest-vectors.json", import.meta.url)), "utf8"),
+) as RestFixture;
+
+/** v4.10.174: 测试默认注入 IR rest 元数据（生成侧整链覆盖见 codegen tests + vectors）。 */
+function restTransport(options: RestTransportOptions = {}): RestTransport {
+  return new RestTransport({
+    url: "http://localhost:5000",
+    restOperations: REST_FIXTURE.operations,
+    ...options,
+  });
+}
 
 function mockFetch(data: unknown, status = 200, headers: Headers = new Headers()) {
   return vi.mocked(fetch).mockResolvedValueOnce({
@@ -25,7 +60,7 @@ describe("RestTransport", () => {
   describe("GET (query)", () => {
     it("sends GET request with correct URL", async () => {
       const fetchMock = mockFetch([{ id: 1, name: "Alice" }]);
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       await transport.execute({
         field: "users",
@@ -38,7 +73,7 @@ describe("RestTransport", () => {
 
     it("appends variables as query string", async () => {
       const fetchMock = mockFetch({ items: [] });
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       await transport.execute({
         field: "users",
@@ -54,7 +89,7 @@ describe("RestTransport", () => {
 
     it("sends sessionKey as header", async () => {
       const fetchMock = mockFetch({ ok: true });
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       await transport.execute({
         field: "users",
@@ -66,9 +101,9 @@ describe("RestTransport", () => {
       expect(headers["X-Session-Key"]).toBe("sk_test");
     });
 
-    it("converts GraphQL selection to ?fields query parameter", async () => {
+    it("ignores GraphQL selection on meta path (no ?fields projection)", async () => {
       const fetchMock = mockFetch({ items: [] });
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       await transport.execute({
         field: "users",
@@ -77,14 +112,13 @@ describe("RestTransport", () => {
       });
 
       const url = fetchMock.mock.calls[0][0] as string;
-      // URLSearchParams 将逗号编码为 %2C，服务端（ASP.NET Query）自动解码回逗号
-      expect(url).toContain("fields=Id%2CName%2CAmount");
-      expect(decodeURIComponent(url)).toContain("fields=Id,Name,Amount");
+      expect(url).toBe("http://localhost:5000/api/users");
+      expect(url).not.toContain("fields=");
     });
 
-    it("merges selection fields with existing variables", async () => {
+    it("keeps declared Query variables only (selection ignored on meta path)", async () => {
       const fetchMock = mockFetch({ items: [] });
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       await transport.execute({
         field: "users",
@@ -94,111 +128,220 @@ describe("RestTransport", () => {
       });
 
       const url = fetchMock.mock.calls[0][0] as string;
-      expect(url).toContain("page=1");
-      expect(decodeURIComponent(url)).toContain("fields=Id,Name");
+      expect(url).toBe("http://localhost:5000/api/users?page=1");
+      expect(url).not.toContain("fields=");
     });
   });
 
-  describe("GET + body (explicitBodyQueries)", () => {
-    const bodyQueries = new Set(["getMyCoupons"]);
-
-    it("sends GET with JSON body when field is in explicitBodyQueries", async () => {
-      const fetchMock = mockFetch({ items: [] });
-      const transport = new RestTransport({
-        url: "http://localhost:5000",
-        explicitBodyQueries: bodyQueries,
+  describe("REST IR vectors (v4.10.174 / ADR159)", () => {
+    for (const vector of REST_FIXTURE.cases) {
+      it(vector.name, async () => {
+        const fetchMock = mockFetch({ ok: true });
+        fetchMock.mockClear();
+        const transport = restTransport({
+          url: "http://localhost:5000",
+          ...(vector.restModulePrefixes ? { restModulePrefixes: vector.restModulePrefixes } : {}),
+          ...(vector.restUrlMap ? { urlMap: vector.restUrlMap } : {}),
+        });
+        const operation = {
+          field: vector.field,
+          type: vector.type,
+          ...(vector.variables !== undefined ? { variables: vector.variables } : {}),
+          ...(vector.selection !== undefined ? { selection: vector.selection } : {}),
+        };
+        if (vector.expectError) {
+          await expect(transport.execute(operation)).rejects.toMatchObject({ code: vector.expectError });
+          expect(fetchMock).not.toHaveBeenCalled();
+          return;
+        }
+        await transport.execute(operation);
+        const call = fetchMock.mock.calls[0];
+        const init = call[1] as Record<string, unknown>;
+        expect(call[0]).toBe(`http://localhost:5000${vector.expectUrl}`);
+        expect(init.method).toBe(vector.expectMethod);
+        expect(init.body).toBe(vector.expectBody ?? undefined);
+        const headers = init.headers as Record<string, string>;
+        expect(headers["Content-Type"] ?? null).toBe(vector.expectContentType ?? null);
       });
+    }
 
-      await transport.execute({
+    it("rejects empty module key in restModulePrefixes at construction", () => {
+      expect(() => restTransport({
+        url: "http://localhost:5000",
+        restModulePrefixes: { "": "x" },
+      })).toThrowError(/empty module key/);
+    });
+  });
+
+  describe("REST fail-loud edges (v4.10.174)", () => {
+    it("GET + Body query rejects INVALID_ARGUMENT before fetch (dead explicitBodyQueries path removed)", async () => {
+      const fetchMock = mockFetch({ items: [] });
+      const transport = restTransport({ url: "http://localhost:5000" });
+      await expect(transport.execute({
         field: "getMyCoupons",
         type: "query",
-        variables: { page: 1 },
-      });
-
-      const call = fetchMock.mock.calls[0];
-      expect(call[0]).toBe("http://localhost:5000/api/getMyCoupons");
-      expect(call[1]?.method).toBe("GET");
-      // variables → JSON body
-      const body = JSON.parse((call[1] as Record<string, unknown>).body as string);
-      expect(body).toEqual({ page: 1 });
-      // Content-Type 必须设置（GET + body 需要）
-      const headers = (call[1] as Record<string, unknown>).headers as Record<string, string>;
-      expect(headers["Content-Type"]).toBe("application/json");
+        variables: { page: 1, request: { status: "open" } },
+      })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it("keeps query string default when field NOT in explicitBodyQueries", async () => {
-      const fetchMock = mockFetch({ items: [] });
-      const transport = new RestTransport({
-        url: "http://localhost:5000",
-        explicitBodyQueries: bodyQueries,
-      });
-
-      await transport.execute({
-        field: "getProducts",
+    it("IsBodyWrapper binding rejects INVALID_ARGUMENT before fetch", async () => {
+      const fetchMock = mockFetch({ ok: true });
+      const transport = restTransport({ url: "http://localhost:5000" });
+      await expect(transport.execute({
+        field: "wrapped",
         type: "query",
-        variables: { page: 1 },
-      });
-
-      const call = fetchMock.mock.calls[0];
-      const url = call[0] as string;
-      expect(url).toContain("page=1");
-      expect(call[1]?.method).toBe("GET");
-      // 非 body 查询 → body 为空（executeHttp 中空字符串被转为 undefined）
-      expect((call[1] as Record<string, unknown>).body).toBeUndefined();
+        variables: { request: { a: 1 } },
+      })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it("keeps ?fields projection on query string for GET+body", async () => {
-      const fetchMock = mockFetch({ items: [] });
-      const transport = new RestTransport({
-        url: "http://localhost:5000",
-        explicitBodyQueries: bodyQueries,
-      });
+    it("missing rest metadata without urlMap fails loud with migration hint", async () => {
+      const fetchMock = mockFetch({ ok: true });
+      const transport = restTransport({ url: "http://localhost:5000" });
+      await expect(transport.execute({
+        field: "ghostOperation",
+        type: "query",
+      })).rejects.toThrowError(/no rest metadata.*restOperations/);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
 
+    it("legacy urlMap escape without meta keeps GET variables + selection (?fields) behavior", async () => {
+      const fetchMock = mockFetch({ items: [] });
+      const transport = restTransport({
+        url: "http://localhost:5000",
+        urlMap: { legacyUsers: "/legacy/users" },
+      });
       await transport.execute({
-        field: "getMyCoupons",
+        field: "legacyUsers",
         type: "query",
         variables: { page: 1 },
         selection: "{ Id Name }",
       });
-
-      const call = fetchMock.mock.calls[0];
-      const url = call[0] as string;
-      // ?fields 仍在 query string
-      expect(decodeURIComponent(url)).toContain("fields=Id,Name");
-      // variables 仍在 body（不混入 query string）
-      const body = JSON.parse((call[1] as Record<string, unknown>).body as string);
-      expect(body).toEqual({ page: 1 });
+      const url = decodeURIComponent(fetchMock.mock.calls[0][0] as string);
+      expect(url).toContain("/legacy/users?");
+      expect(url).toContain("page=1");
+      expect(url).toContain("fields=Id,Name");
+      expect(fetchMock.mock.calls[0][1]?.method).toBe("GET");
     });
 
-    it("does not affect mutation POST", async () => {
+    it("rejects prototype-chain binding sources (constructor/__proto__) as INVALID_ARGUMENT", async () => {
+      const fetchMock = mockFetch({ ok: true });
+      for (const source of ["constructor", "__proto__", "toString"]) {
+        const transport = new RestTransport({
+          url: "http://localhost:5000",
+          restOperations: {
+            poisoned: {
+              method: "GET",
+              route: "/poison",
+              moduleKey: "",
+              moduleDefaultPrefix: "",
+              bindings: [
+                {
+                  name: "q",
+                  source: source as unknown as "Query",
+                  wireName: "q",
+                  isBodyWrapper: false,
+                },
+              ],
+            },
+          },
+        });
+        await expect(transport.execute({ field: "poisoned", type: "query" }))
+          .rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("never reads inherited variable properties (constructor/toString/__proto__ own-property only)", async () => {
       const fetchMock = mockFetch({ ok: true });
       const transport = new RestTransport({
         url: "http://localhost:5000",
-        explicitBodyQueries: bodyQueries,
+        restOperations: {
+          safeQuery: {
+            method: "GET",
+            route: "/safe",
+            moduleKey: "",
+            moduleDefaultPrefix: "",
+            bindings: [
+              { name: "toString", source: "Query", wireName: "q", isBodyWrapper: false },
+            ],
+          },
+          protoRoute: {
+            method: "GET",
+            route: "/v/{__proto__}",
+            moduleKey: "",
+            moduleDefaultPrefix: "",
+            bindings: [
+              { name: "__proto__", source: "Route", wireName: "__proto__", isBodyWrapper: false },
+            ],
+          },
+        },
       });
+      await transport.execute({ field: "safeQuery", type: "query", variables: {} });
+      expect(fetchMock.mock.calls[0][0]).toBe("http://localhost:5000/api/safe");
 
-      await transport.execute({
-        field: "createCoupon",
+      mockFetch({ ok: true });
+      const protoVars = JSON.parse('{"__proto__": 5}') as Record<string, unknown>;
+      await transport.execute({ field: "protoRoute", type: "query", variables: protoVars });
+      expect(fetchMock.mock.calls[1][0]).toBe("http://localhost:5000/api/v/5");
+    });
+
+    it("normalizes cyclic/BigInt Body serialization failures to INVALID_ARGUMENT", async () => {
+      const fetchMock = mockFetch({ ok: true });
+      const transport = restTransport({ url: "http://localhost:5000" });
+      const cyclic: Record<string, unknown> = {};
+      cyclic.self = cyclic;
+      await expect(transport.execute({
+        field: "bodyPost",
         type: "mutation",
-        variables: { name: "x" },
-      });
+        variables: { payload: cyclic },
+      })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      await expect(transport.execute({
+        field: "bodyPost",
+        type: "mutation",
+        variables: { payload: 10n },
+      })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
 
-      const call = fetchMock.mock.calls[0];
-      expect(call[1]?.method).toBe("POST");
-      const body = JSON.parse((call[1] as Record<string, unknown>).body as string);
-      expect(body).toEqual({ name: "x" });
+    it("rejects whitespace-padded module keys and non-string prefix values at construction", () => {
+      expect(() => restTransport({
+        url: "http://localhost:5000",
+        restModulePrefixes: { " AuthCenter ": "auth" },
+      })).toThrowError(/leading or trailing whitespace/);
+      expect(() => restTransport({
+        url: "http://localhost:5000",
+        restModulePrefixes: { AuthCenter: 42 as unknown as string },
+      })).toThrowError(/must be a string/);
+    });
+
+    it("builtin auth/sms/* keeps fixed POST even when urlMap is provided and type is query", async () => {
+      const fetchMock = mockFetch({ ok: true });
+      const transport = restTransport({
+        url: "http://localhost:5000",
+        urlMap: { "auth/sms/chaptcha": "/m/1/api/auth/sms/chaptcha" },
+      });
+      await transport.execute({
+        field: "auth/sms/chaptcha",
+        type: "query",
+        variables: { a: 1 },
+      });
+      expect(fetchMock.mock.calls[0][0]).toBe("http://localhost:5000/m/1/api/auth/sms/chaptcha");
+      expect(fetchMock.mock.calls[0][1]?.method).toBe("POST");
+      expect(fetchMock.mock.calls[0][1]?.body).toBe('{"a":1}');
     });
   });
 
   describe("POST (mutation)", () => {
-    it("sends POST request with JSON body", async () => {
+    it("sends POST request with meta route and Body binding JSON body", async () => {
       const fetchMock = mockFetch({ success: true });
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       await transport.execute({
-        field: "users",
+        field: "createUser",
         type: "mutation",
-        variables: { name: "Bob" },
+        variables: { input: { name: "Bob" } },
       });
 
       expect(fetchMock.mock.calls[0][0]).toBe("http://localhost:5000/api/users");
@@ -208,13 +351,14 @@ describe("RestTransport", () => {
       expect(body).toEqual({ name: "Bob" });
     });
 
-    it("sets Content-Type for POST", async () => {
+    it("sets Content-Type when Body binding carries a value", async () => {
       const fetchMock = mockFetch({ ok: true });
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       await transport.execute({
         field: "login",
         type: "mutation",
+        variables: { input: { username: "u" } },
       });
 
       const headers = (fetchMock.mock.calls[0][1] as Record<string, unknown>).headers as Record<string, string>;
@@ -223,9 +367,9 @@ describe("RestTransport", () => {
   });
 
   describe("urlMap", () => {
-    it("uses urlMap when provided", async () => {
+    it("uses urlMap as explicit escape when meta absent", async () => {
       const fetchMock = mockFetch({ ok: true });
-      const transport = new RestTransport({
+      const transport = restTransport({
         url: "http://localhost:5000",
         urlMap: { getUsers: "/api/v2/merchant/users" },
       });
@@ -236,24 +380,24 @@ describe("RestTransport", () => {
       expect(url).toBe("http://localhost:5000/api/v2/merchant/users");
     });
 
-    it("falls back to pathPrefix when field not in urlMap", async () => {
+    it("fails loud instead of falling back to pathPrefix/{field} convention", async () => {
       const fetchMock = mockFetch({ ok: true });
-      const transport = new RestTransport({
+      const transport = restTransport({
         url: "http://localhost:5000",
         urlMap: { otherField: "/custom/path" },
       });
 
-      await transport.execute({ field: "getUsers", type: "query" });
-
-      const url = fetchMock.mock.calls[0][0] as string;
-      expect(url).toBe("http://localhost:5000/api/getUsers");
+      await expect(
+        transport.execute({ field: "getUsers", type: "query" }),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      expect(fetchMock).not.toHaveBeenCalled();
     });
   });
 
   describe("custom pathPrefix", () => {
     it("uses custom pathPrefix", async () => {
       const fetchMock = mockFetch({ ok: true });
-      const transport = new RestTransport({
+      const transport = restTransport({
         url: "http://localhost:5000",
         pathPrefix: "/rest",
       });
@@ -273,7 +417,7 @@ describe("RestTransport", () => {
         json: () => Promise.resolve({}),
         headers: new Headers(),
       } as Response);
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       await expect(
         transport.execute({ field: "me", type: "query" }),
@@ -282,11 +426,12 @@ describe("RestTransport", () => {
 
     it("returns data on success", async () => {
       mockFetch({ id: 1, name: "Alice" });
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       const result = await transport.execute<{ id: number; name: string }>({
-        field: "users/1",
+        field: "getUser",
         type: "query",
+        variables: { id: 1 },
       });
 
       expect(result).toEqual({ id: 1, name: "Alice" });
@@ -296,7 +441,7 @@ describe("RestTransport", () => {
   describe("uploadFile", () => {
     it("sends multipart/form-data POST", async () => {
       const fetchMock = mockFetch({ url: "https://cdn.example.com/file.pdf" });
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       const file = new Blob(["test content"], { type: "text/plain" });
       const result = await transport.uploadFile<{ url: string }>(
@@ -341,7 +486,7 @@ describe("RestTransport", () => {
       mockFetchWithHeaders({ items: [{ id: 1 }] }, headers);
 
       let received: { events?: unknown; data?: unknown } | undefined;
-      const transport = new RestTransport({
+      const transport = restTransport({
         url: "http://localhost:5000",
         onResponse: (res) => { received = res; },
       });
@@ -356,7 +501,7 @@ describe("RestTransport", () => {
       mockFetchWithHeaders({ ok: true }, new Headers());
 
       let received: { events?: unknown } | undefined;
-      const transport = new RestTransport({
+      const transport = restTransport({
         url: "http://localhost:5000",
         onResponse: (res) => { received = res; },
       });
@@ -377,7 +522,7 @@ describe("RestTransport", () => {
       mockFetchWithHeaders({ items: [{ id: 1 }] }, headers);
 
       let received: { events?: unknown; data?: unknown } | undefined;
-      const transport = new RestTransport({
+      const transport = restTransport({
         url: "http://localhost:5000",
         onResponse: (res) => { received = res; },
       });
@@ -395,7 +540,7 @@ describe("RestTransport", () => {
       mockFetchWithHeaders({ ok: true }, headers);
 
       let received: { events?: unknown; data?: unknown } | undefined;
-      const transport = new RestTransport({
+      const transport = restTransport({
         url: "http://localhost:5000",
         onResponse: (res) => { received = res; },
       });
@@ -411,7 +556,7 @@ describe("RestTransport", () => {
       mockFetchWithHeaders({ ok: true }, headers);
 
       let received: { events?: unknown } | undefined;
-      const transport = new RestTransport({
+      const transport = restTransport({
         url: "http://localhost:5000",
         onResponse: (res) => { received = res; },
       });
@@ -432,7 +577,7 @@ describe("RestTransport", () => {
       mockFetchWithHeaders({ ok: true }, headers);
 
       let received: { events?: unknown } | undefined;
-      const transport = new RestTransport({
+      const transport = restTransport({
         url: "http://localhost:5000",
         onResponse: (res) => { received = res; },
       });
@@ -458,7 +603,7 @@ describe("RestTransport", () => {
       } as Response);
 
       let received: { events?: unknown; data?: unknown } | undefined;
-      const transport = new RestTransport({
+      const transport = restTransport({
         url: "http://localhost:5000",
         onResponse: (res) => { received = res; },
       });
@@ -483,7 +628,7 @@ describe("RestTransport", () => {
 
     it("loginByExternal success: default path + POST + parameters body + 1:1 result", async () => {
       const fetchMock = mockFetch(loginResult);
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       const result = await transport.loginByExternal({
         channelType: "wechat",
@@ -500,7 +645,7 @@ describe("RestTransport", () => {
 
     it("loginByExternal: {channelType} template replaced via encodeURIComponent", async () => {
       const fetchMock = mockFetch(loginResult);
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       await transport.loginByExternal({
         channelType: "wechat oauth/x",
@@ -513,7 +658,7 @@ describe("RestTransport", () => {
     });
 
     it("loginByExternal guards: empty/whitespace channelType or missing code → INVALID_ARGUMENT, fetch not called", async () => {
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       await expect(
         transport.loginByExternal({ channelType: "", parameters: { code: "abc" } }),
@@ -530,7 +675,7 @@ describe("RestTransport", () => {
 
     it("refreshToken success: POST default path + camelCase refreshToken body + 1:1 result", async () => {
       const fetchMock = mockFetch(loginResult);
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       const result = await transport.refreshToken({ refreshToken: "rt-456" });
 
@@ -544,7 +689,7 @@ describe("RestTransport", () => {
 
     it("loginByExternal ticket 通道正路径：参数带 ticket（无 code）→ 守卫通过（Oracle M2）", async () => {
       const fetchMock = mockFetch(loginResult);
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       const result = await transport.loginByExternal({
         channelType: "ticket",
@@ -563,7 +708,7 @@ describe("RestTransport", () => {
     it("refreshToken 500 → SERVER_ERROR 透传（不归一为 JWT_SESSION_INVALID——Oracle M4 瞬态保留会话）", async () => {
       const fetchMock = mockFetch({ message: "boom" }, 500);
       // 禁用重试（SERVER_ERROR 默认可重试；此处验证单一 500 归一层，避免重试命中空 mock fallback）
-      const transport = new RestTransport({
+      const transport = restTransport({
         url: "http://localhost:5000",
         retry: { maxAttempts: 1, baseDelaySeconds: 0, maxDelaySeconds: 0, jitter: false, retryOn: [] },
       });
@@ -576,7 +721,7 @@ describe("RestTransport", () => {
 
     it("Bearer 注入：execute 携带 bearerToken → Authorization 头存在（S1）", async () => {
       const fetchMock = mockFetch({ items: [] });
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       await transport.execute({
         field: "users",
@@ -592,7 +737,7 @@ describe("RestTransport", () => {
 
     it("Bearer 注入：uploadFile 尾参 bearerToken → Authorization 头存在（S1）", async () => {
       const fetchMock = mockFetch({ uploaded: true });
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       await transport.uploadFile(
         "merchant/upload",
@@ -612,31 +757,31 @@ describe("RestTransport", () => {
   describe("429 retryAfter（V1.1.0/P1-3 闭环）", () => {
     it("body retryAfterSeconds（number）→ err.retryAfterSeconds 挂载，code 恒 RATE_LIMITED", async () => {
       mockFetch({ error: "rate_limited", retryAfterSeconds: 60 }, 429);
-      const transport = new RestTransport({
+      const transport = restTransport({
         url: "http://localhost:5000",
         retry: { maxAttempts: 1, baseDelaySeconds: 0, maxDelaySeconds: 0, jitter: false, retryOn: [] },
       });
 
       await expect(
-        transport.execute({ field: "sms/send-code", type: "mutation", variables: { mobile: "13800138000", chaptcha: "a:b" } }),
+        transport.execute({ field: "auth/sms/send-code", type: "mutation", variables: { mobile: "13800138000", chaptcha: "a:b" } }),
       ).rejects.toMatchObject({ code: "RATE_LIMITED", retryAfterSeconds: 60 });
     });
 
     it("body retryAfterSeconds（字符串数字）→ 数值化挂载", async () => {
       mockFetch({ error: "rate_limited", retryAfterSeconds: "30" }, 429);
-      const transport = new RestTransport({
+      const transport = restTransport({
         url: "http://localhost:5000",
         retry: { maxAttempts: 1, baseDelaySeconds: 0, maxDelaySeconds: 0, jitter: false, retryOn: [] },
       });
 
       await expect(
-        transport.execute({ field: "sms/send-code", type: "mutation" }),
+        transport.execute({ field: "auth/sms/send-code", type: "mutation" }),
       ).rejects.toMatchObject({ code: "RATE_LIMITED", retryAfterSeconds: 30 });
     });
 
     it("Retry-After 头（秒）→ 挂载（平台端点形态）", async () => {
       mockFetch({}, 429, new Headers({ "Retry-After": "45" }));
-      const transport = new RestTransport({
+      const transport = restTransport({
         url: "http://localhost:5000",
         retry: { maxAttempts: 1, baseDelaySeconds: 0, maxDelaySeconds: 0, jitter: false, retryOn: [] },
       });
@@ -649,12 +794,12 @@ describe("RestTransport", () => {
     it("Retry-After 头（HTTP-date）→ 按时钟差计算", async () => {
       const date = new Date(Date.now() + 70000).toUTCString();
       mockFetch({}, 429, new Headers({ "Retry-After": date }));
-      const transport = new RestTransport({
+      const transport = restTransport({
         url: "http://localhost:5000",
         retry: { maxAttempts: 1, baseDelaySeconds: 0, maxDelaySeconds: 0, jitter: false, retryOn: [] },
       });
 
-      const err = await transport.execute({ field: "x", type: "mutation" }).catch((e) => e);
+      const err = await transport.execute({ field: "noopMutation", type: "mutation" }).catch((e) => e);
       expect(err.code).toBe("RATE_LIMITED");
       expect(err.retryAfterSeconds).toBeGreaterThanOrEqual(69);
       expect(err.retryAfterSeconds).toBeLessThanOrEqual(70);
@@ -662,13 +807,13 @@ describe("RestTransport", () => {
 
     it("无 body/头 retry 字段 → retryAfterSeconds undefined（code 仍 RATE_LIMITED）", async () => {
       mockFetch({ message: "boom" }, 429);
-      const transport = new RestTransport({
+      const transport = restTransport({
         url: "http://localhost:5000",
         retry: { maxAttempts: 1, baseDelaySeconds: 0, maxDelaySeconds: 0, jitter: false, retryOn: [] },
       });
 
       await expect(
-        transport.execute({ field: "x", type: "mutation" }),
+        transport.execute({ field: "noopMutation", type: "mutation" }),
       ).rejects.toMatchObject({ code: "RATE_LIMITED", retryAfterSeconds: undefined });
     });
   });
@@ -681,7 +826,7 @@ describe("RestTransport", () => {
 
     it("loginByTicket：默认 URL /api/auth/login/ticket + body {ticket, channel_id}（snake_case wire）", async () => {
       const fetchMock = mockFetch(loginResult);
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       const result = await transport.loginByTicket({ ticket: "t-1", channelId: "wechat_event" });
 
@@ -695,7 +840,7 @@ describe("RestTransport", () => {
 
     it("loginByTicket：urlMap 覆盖 + channelId 缺省不传键", async () => {
       const fetchMock = mockFetch(loginResult);
-      const transport = new RestTransport({
+      const transport = restTransport({
         url: "http://localhost:5000",
         urlMap: { loginByTicket: "/m/123/api/auth/sms/../auth/login/ticket" },
       });
@@ -708,7 +853,7 @@ describe("RestTransport", () => {
     });
 
     it("loginByTicket 空 ticket → INVALID_ARGUMENT（守卫不送服务端）", async () => {
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
       await expect(transport.loginByTicket({ ticket: "  " })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
     });
 
@@ -718,7 +863,7 @@ describe("RestTransport", () => {
         externalUserId: "openid-1", jti: "j1", extensions: { scene: "menu" },
       };
       const fetchMock = mockFetch(payload);
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       const result = await transport.redeemTicket({ ticket: "t-1" });
 
@@ -730,7 +875,7 @@ describe("RestTransport", () => {
 
     it("redeemTicket 400 + errorCode ACCOUNT_FROZEN → 透传（400 非 403，不可按状态码硬判）", async () => {
       mockFetch({ errorCode: "ACCOUNT_FROZEN", detail: "frozen" }, 400);
-      const transport = new RestTransport({
+      const transport = restTransport({
         url: "http://localhost:5000",
         retry: { maxAttempts: 1, baseDelaySeconds: 0, maxDelaySeconds: 0, jitter: false, retryOn: [] },
       });
@@ -740,7 +885,7 @@ describe("RestTransport", () => {
 
     it("exchangeTicket：默认 URL /api/auth/ticket/exchange + body snake_case {ticket, code_verifier, app_id, state}", async () => {
       const fetchMock = mockFetch(loginResult);
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       const result = await transport.exchangeTicket({
         ticket: "t-1", codeVerifier: "v-43", appId: "app-1", state: "st-9",
@@ -756,7 +901,7 @@ describe("RestTransport", () => {
 
     it("exchangeTicket：state 缺省不传键；缺 verifier/ticket/appId → INVALID_ARGUMENT", async () => {
       const fetchMock = mockFetch(loginResult);
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       await transport.exchangeTicket({ ticket: "t-1", codeVerifier: "v-43", appId: "app-1" });
 
@@ -779,7 +924,7 @@ describe("RestTransport", () => {
   describe("SmsCode 门禁流 URL 映射（V1.1.0）", () => {
     it("标准 execute：field auth/sms/chaptcha → 默认 POST /api/auth/sms/chaptcha，body {}", async () => {
       const fetchMock = mockFetch({ challengeId: "ch1", payload: "<svg/>", ttlSeconds: 300 });
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
 
       await transport.execute({ field: "auth/sms/chaptcha", type: "mutation", variables: {} });
 
@@ -791,7 +936,7 @@ describe("RestTransport", () => {
 
     it("urlMap 覆盖 DMP 形态：auth/sms/send-code → /m/{mid}/api/auth/sms/send-code（consumers 装配端点）", async () => {
       const fetchMock = mockFetch({ sent: true, retryAfterSeconds: 60 });
-      const transport = new RestTransport({
+      const transport = restTransport({
         url: "http://localhost:5000",
         urlMap: { "auth/sms/send-code": "/m/123/api/auth/sms/send-code" },
       });
@@ -813,7 +958,7 @@ describe("RestTransport", () => {
   describe("CallOptions (v4.10.173)", () => {
     it("rejects invalid timeoutMs before fetch with INVALID_ARGUMENT", async () => {
       const fetchSpy = vi.spyOn(globalThis, "fetch");
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
       await expect(transport.execute({
         field: "users", type: "query", timeoutMs: 0,
       })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
@@ -825,7 +970,7 @@ describe("RestTransport", () => {
 
     it("call-level tenantId overrides provider/static and null suppresses", async () => {
       const fetchMock = mockFetch({ ok: true });
-      const transport = new RestTransport({
+      const transport = restTransport({
         url: "http://localhost:5000",
         tenantId: "host-tenant",
         tenantIdProvider: () => "provider-tenant",
@@ -852,7 +997,7 @@ describe("RestTransport", () => {
           signal?.addEventListener("abort", () => reject(abortError), { once: true });
         });
       });
-      const transport = new RestTransport({ url: "http://localhost:5000" });
+      const transport = restTransport({ url: "http://localhost:5000" });
       await expect(transport.execute({
         field: "users", type: "query", timeoutMs: 20,
       })).rejects.toMatchObject({ code: "TIMEOUT" });

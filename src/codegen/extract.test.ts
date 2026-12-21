@@ -468,6 +468,81 @@ describe("S1 shared contract extractor (ADR150)", () => {
     })).rejects.toThrow(/保留 category "consumer"/);
   });
 
+  it("v4.10.174: derives rest metadata from controller-level module fields and normalizes method/source", async () => {
+    const contract = structuredClone(API_CONTRACT) as any;
+    contract.controllers[0].moduleKey = "AuthCenter";
+    contract.controllers[0].moduleDefaultPrefix = "auth";
+    contract.controllers[0].methods[0].restMethod = " post ";
+    contract.controllers[0].methods[0].parameterBindings = [
+      { name: "input", source: " body ", wireName: "request", isBodyWrapper: false },
+      { name: "traceId", source: "query", wireName: "trace_id", isBodyWrapper: false },
+    ];
+    const ir = await extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: contract,
+      errorCodes: ERROR_CODES,
+      config: { groupOverrides: { ping: "Auth", risky: "Auth" } },
+    });
+    const rest = ir.operations.find((o) => o.field === "loginByPassword")!.rest;
+    expect(rest).toEqual({
+      method: "POST",
+      route: "/auth/login-by-password",
+      moduleKey: "AuthCenter",
+      moduleDefaultPrefix: "auth",
+      exposed: true,
+      bindings: [
+        { name: "input", source: "Body", wireName: "request", isBodyWrapper: false },
+        { name: "traceId", source: "Query", wireName: "trace_id", isBodyWrapper: false },
+      ],
+    });
+  });
+
+  it("v4.10.174: rejects unsupported REST method and binding source at extract time", async () => {
+    const badMethod = structuredClone(API_CONTRACT) as any;
+    badMethod.controllers[0].methods[0].restMethod = "PROPFIND";
+    await expect(extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: badMethod,
+      errorCodes: ERROR_CODES,
+      config: { groupOverrides: { ping: "Auth" } },
+    })).rejects.toThrow(/REST 方法 'PROPFIND' 非法/);
+
+    const badSource = structuredClone(API_CONTRACT) as any;
+    badSource.controllers[0].methods[0].parameterBindings = [
+      { name: "input", source: "Header", wireName: "x", isBodyWrapper: false },
+    ];
+    await expect(extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: badSource,
+      errorCodes: ERROR_CODES,
+      config: { groupOverrides: { ping: "Auth" } },
+    })).rejects.toThrow(/source 'Header' 非法/);
+
+    for (const poisoned of ["constructor", "__proto__", "toString"]) {
+      const badSourceProto = structuredClone(API_CONTRACT) as any;
+      badSourceProto.controllers[0].methods[0].parameterBindings = [
+        { name: "input", source: poisoned, wireName: "x", isBodyWrapper: false },
+      ];
+      await expect(extractContractIR({
+        schemaText: SCHEMA,
+        apiContract: badSourceProto,
+        errorCodes: ERROR_CODES,
+        config: { groupOverrides: { ping: "Auth" } },
+      })).rejects.toThrow(/非法（仅支持 Route\/Query\/Body\/None）/);
+    }
+
+    const badWrapper = structuredClone(API_CONTRACT) as any;
+    badWrapper.controllers[0].methods[0].parameterBindings = [
+      { name: "input", source: "Body", wireName: "request", isBodyWrapper: "true" },
+    ];
+    await expect(extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: badWrapper,
+      errorCodes: ERROR_CODES,
+      config: { groupOverrides: { ping: "Auth" } },
+    })).rejects.toThrow(/isBodyWrapper 必须为布尔值/);
+  });
+
   it("canonicalJson sorts object keys deterministically", () => {
     expect(canonicalJson({ b: 1, a: { d: 2, c: [3, { z: 1, y: 2 }] } }))
       .toBe('{"a":{"c":[3,{"y":2,"z":1}],"d":2},"b":1}');

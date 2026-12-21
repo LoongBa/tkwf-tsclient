@@ -42,15 +42,50 @@ export interface IrOperation {
   description?: string;
 }
 
+export type IrRestMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+export type IrRestBindingSource = "Route" | "Query" | "Body" | "None";
+
+export interface IrRestBinding {
+  name: string;
+  source: IrRestBindingSource;
+  wireName: string;
+  isBodyWrapper: boolean;
+}
+
 export interface IrRest {
-  method: string;
+  method: IrRestMethod;
   route: string;
   moduleKey: string;
   moduleDefaultPrefix: string;
   subDomain?: string;
   subDomainRoutePrefix?: string;
   exposed: boolean;
-  bindings: Array<{ name: string; source: string; wireName: string; isBodyWrapper: boolean }>;
+  bindings: Array<IrRestBinding>;
+}
+
+const IR_REST_METHODS: ReadonlySet<string> = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
+
+/** 绑定 source 封闭集归一（大小写不敏感；`switch` 无原型链键查找面）。 */
+function normalizeIrRestBindingSource(
+  rawSource: string,
+  operationField: string,
+  bindingName: string,
+): IrRestBindingSource {
+  switch (rawSource.trim().toLowerCase()) {
+    case "route":
+      return "Route";
+    case "query":
+      return "Query";
+    case "body":
+      return "Body";
+    case "none":
+      return "None";
+    default:
+      throw new Error(
+        `[tkwf-contract] 操作 '${operationField}' 参数绑定 '${bindingName}' source '${rawSource}' 非法（仅支持 Route/Query/Body/None）→ fail-loud。`,
+      );
+  }
 }
 
 export interface IrField {
@@ -556,26 +591,54 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
 
     // BLOCKER-1: REST 与分组复用同一选定（exposeGraphQL=true）控制器方法，不再跨控制器 find 首匹配；
     // 控制器级 module/subDomain 字段从 controller 读取（api-contract 中它们不在 method 上）。
+    // v4.10.174 (ADR159 / R1 C3): method 与 bindings[].source 在生成期校验封闭集并归一规范拼写。
     const restMethod = contractMethod?.restMethod?.trim() ?? "";
     const restRoute = contractMethod?.restRoute?.trim() ?? "";
-    const rest: IrRest | undefined = contractMethod && restMethod && restRoute
-      ? {
-          method: restMethod,
-          route: restRoute,
-          moduleKey: exposed?.controller.moduleKey ?? "",
-          moduleDefaultPrefix: exposed?.controller.moduleDefaultPrefix ?? "",
-          ...(exposed?.controller.subDomain ? { subDomain: exposed.controller.subDomain } : {}),
-          ...(exposed?.controller.subDomainRoutePrefix ? { subDomainRoutePrefix: exposed.controller.subDomainRoutePrefix } : {}),
-          // 由已校验的 REST 端点字段派生（非硬编码）
-          exposed: Boolean(restMethod && restRoute),
-          bindings: (contractMethod.parameterBindings ?? []).map((b) => ({
-            name: b.name,
-            source: b.source,
-            wireName: b.wireName,
-            isBodyWrapper: b.isBodyWrapper === true,
-          })),
+    let rest: IrRest | undefined;
+    if (contractMethod && restMethod && restRoute) {
+      const normalizedMethod = restMethod.toUpperCase();
+      if (!IR_REST_METHODS.has(normalizedMethod)) {
+        throw new Error(
+          `[tkwf-contract] 操作 '${op.name}' REST 方法 '${restMethod}' 非法（仅支持 GET/POST/PUT/PATCH/DELETE）→ fail-loud。`,
+        );
+      }
+      const bindings: IrRestBinding[] = (contractMethod.parameterBindings ?? []).map((b, index) => {
+        if (typeof b?.name !== "string" || b.name.trim().length === 0) {
+          throw new Error(
+            `[tkwf-contract] 操作 '${op.name}' 参数绑定[${index}] 缺少非空 name → fail-loud。`,
+          );
         }
-      : undefined;
+        if (typeof b.wireName !== "string") {
+          throw new Error(
+            `[tkwf-contract] 操作 '${op.name}' 参数绑定 '${b.name}' 缺少字符串 wireName → fail-loud。`,
+          );
+        }
+        const rawSource = typeof b.source === "string" ? b.source.trim() : "";
+        const source = normalizeIrRestBindingSource(rawSource, op.name, b.name);
+        if (b.isBodyWrapper !== undefined && typeof b.isBodyWrapper !== "boolean") {
+          throw new Error(
+            `[tkwf-contract] 操作 '${op.name}' 参数绑定 '${b.name}' isBodyWrapper 必须为布尔值（实际 ${typeof b.isBodyWrapper}）→ fail-loud。`,
+          );
+        }
+        return {
+          name: b.name,
+          source,
+          wireName: b.wireName,
+          isBodyWrapper: b.isBodyWrapper === true,
+        };
+      });
+      rest = {
+        method: normalizedMethod as IrRestMethod,
+        route: restRoute,
+        moduleKey: exposed?.controller.moduleKey ?? "",
+        moduleDefaultPrefix: exposed?.controller.moduleDefaultPrefix ?? "",
+        ...(exposed?.controller.subDomain ? { subDomain: exposed.controller.subDomain } : {}),
+        ...(exposed?.controller.subDomainRoutePrefix ? { subDomainRoutePrefix: exposed.controller.subDomainRoutePrefix } : {}),
+        // 由已校验的 REST 端点字段派生（非硬编码）
+        exposed: Boolean(restMethod && restRoute),
+        bindings,
+      };
+    }
 
     operations.push({
       field: op.name,

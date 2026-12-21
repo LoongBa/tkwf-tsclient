@@ -23,93 +23,301 @@ const DEFAULT_REDEEM_TICKET_PATH = "/api/auth/login/ticket/redeem";
 /** 票据换令牌 PKCE——`POST {prefix}/ticket/exchange`。 */
 const DEFAULT_EXCHANGE_TICKET_PATH = "/api/auth/ticket/exchange";
 
+// ── v4.10.174 (ADR159): IR rest 元数据封闭集与显式内置边界 ──
+
+/** REST HTTP 动词封闭集（对齐服务端 `RestEndpointConvention.ToHttpMethod`）。 */
+const REST_METHODS: ReadonlySet<string> = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
+
+/** SDK 内置短信门禁能力字段（无 IR 操作元数据；仅此三项沿用固定 POST + JSON body）。 */
+const REST_BUILTIN_CONVENTION_FIELDS: ReadonlyArray<string> = Object.freeze([
+  "auth/sms/chaptcha",
+  "auth/sms/send-code",
+  "auth/sms/login",
+]);
+
+/** IR `rest` 元数据：HTTP 动词字面量封闭集。 */
+export type TkwfRestMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+/** IR `rest` 绑定来源字面量封闭集。 */
+export type TkwfRestBindingSource = "Route" | "Query" | "Body" | "None";
+
+/** 单条 REST 参数绑定（生成期由 IR `rest.bindings` 规范化）。 */
+export interface TkwfRestBinding {
+  name: string;
+  source: TkwfRestBindingSource;
+  wireName: string;
+  isBodyWrapper: boolean;
+}
+
+/**
+ * REST 操作元数据（`contract.ir.json` 的 `operations[].rest` 消费形态）。
+ * 由三端 emitter 输出为生成常量 `restOperations` / manifest `restOperations`；
+ * TS `RestTransport` 是唯一完整运行期消费者（Dart/ArkTS 运行期 fail-loud，P2）。
+ */
+export interface TkwfRestOperationMeta {
+  method: TkwfRestMethod;
+  route: string;
+  moduleKey: string;
+  moduleDefaultPrefix: string;
+  subDomain?: string;
+  subDomainRoutePrefix?: string;
+  bindings: ReadonlyArray<TkwfRestBinding>;
+}
+
 export interface RestTransportOptions extends TransportOptions {
   /**
-   * URL path prefix prepended to the field name.
-   * Default: `"/api"`.
+   * URL path prefix prepended to the operation path (default: `"/api"`).
    *
-   * The full URL becomes `{url}/{pathPrefix}/{field}`.
-   * Example: url=`"http://localhost:5000"`, pathPrefix=`"/api"`, field=`"getUsers"`
-   *          → `GET http://localhost:5000/api/getUsers`
+   * Full URL for meta-driven operations:
+   * `{url}/{pathPrefix}/{modulePrefix}/{route}` (empty segments omitted).
+   * Explicit `urlMap[field]` overrides this prefix (full path below host root).
    */
   pathPrefix?: string;
 
   /**
-   * Explicit URL path overrides per field name.
-   * When provided, the field's full URL becomes `{url}{urlMap[field]}`.
-   * This takes precedence over `pathPrefix`.
-   *
-   * Example:
-   * ```ts
-   * urlMap: {
-   *   getUsers:  "/api/v2/merchant/users",
-   *   loginByPassword: "/auth/login",
-   * }
-   * ```
+   * Explicit URL path overrides per field name (escape hatch).
+   * When provided, the operation path becomes `{urlMap[field]}` (host-root path);
+   * meta `method`/`bindings`/`Query` are still used and route placeholders are substituted.
+   * For fields without meta the legacy convention (query→GET query / mutation→POST body)
+   * applies as an explicit escape hatch.
    */
   urlMap?: Record<string, string>;
 
   /**
-   * V4.9.19: Query field names that should send GET + JSON body.
-   *
-   * When a query operation's field is in this set, its `variables` are
-   * serialized as a JSON **body** instead of a query string, while the HTTP
-   * method stays `GET` (and `Content-Type: application/json` is set).
-   *
-   * This is required for server-side `[FromBody]` on GET endpoints
-   * (SG2 generated REST endpoints with a single complex DTO parameter).
-   *
-   * `selection` (`?fields`, projection) still goes to the query string even
-   * for body-queries, so projection semantics are preserved.
-   *
-   * Example:
-   * ```ts
-   * explicitBodyQueries: new Set(["getMyCoupons", "getClaimCenter", "getExchange"])
-   * ```
+   * v4.10.174 (ADR159): 权威 REST 操作元数据（`contract.ir.json` → emitter `restOperations`）。
+   * 缺失该字段元数据的操作默认 fail-loud（`INVALID_ARGUMENT`），不回退 `{pathPrefix}/{field}` 约定。
    */
-  explicitBodyQueries?: ReadonlySet<string>;
+  restOperations?: Readonly<Record<string, TkwfRestOperationMeta>>;
+
+  /**
+   * v4.10.174 (ADR159): 运行期模块前缀覆盖（对齐 `TKWF:Api:Modules:{Key}:Prefix`）：
+   * `restModulePrefixes[moduleKey]`（含显式 `""` 清除前缀）优先于 `moduleDefaultPrefix`。
+   * 空/空白键构造期 fail-loud。
+   */
+  restModulePrefixes?: Readonly<Record<string, string>>;
 }
 
 /**
- * REST transport implementation.
+ * REST transport implementation (v4.10.174 / ADR159).
  *
- * Maps the abstract `Transport.execute()` operation to standard REST/HTTP:
- *
- * | Operation          | HTTP  | URL                                 |
- * |--------------------|-------|--------------------------------------|
- * | `type: "query"`    | GET   | `{url}/{path}/{field}?{variables}`  |
- * | `type: "mutation"` | POST  | `{url}/{path}/{field}`  (JSON body) |
- *
- * URL Convention (matching C# `Domain.ApiClient.Rest`):
- * - Query  → GET  `/api/{field}?param=value`
- * - Mutation → POST `/api/{field}`  (JSON body)
- *
- * File upload support via explicit `upload()` method.
+ * `execute()` 以契约 IR 生成的 `restOperations` 为权威输入：
+ * - HTTP 方法/路由/Route 占位符/Query 追加/Body 单 DTO/模块前缀均来自 `TkwfRestOperationMeta`；
+ *   `restOperations[field]` 缺失且无显式 `urlMap[field]`（且非内置 `auth/sms/*`）→ `INVALID_ARGUMENT`；
+ * - `restModulePrefixes[moduleKey]`（含 `""` 清除）优先于 `moduleDefaultPrefix`；
+ *   `subDomain/subDomainRoutePrefix` 仅随元数据输出、运行期不消费（C-34）；
+ * - `selection` 忽略（REST 不做字段投影）；`IsBodyWrapper=true`/多 Body/`GET·HEAD` 非空 Body fail-loud。
+ * - 显式 `urlMap[field]` 覆盖路径（宿主根路径，仍用 meta method/bindings/Query 与占位符替换）；
+ *   无 meta 的 `urlMap[field]` 为 legacy 逃逸口（query→GET query / mutation→POST JSON body）。
+ * - 内置 `auth/sms/chaptcha|send-code|login` 固定 `POST + JSON body`（显式 SDK 能力边界）。
+ * - 文件上传走 `uploadFile()`（不经 `restOperations`）。
  *
  * @example
  * ```ts
+ * import { restOperations } from "./gql/ts-client.g";
  * const transport = new RestTransport({
  *   url: "http://localhost:5000",
+ *   restOperations,
+ *   restModulePrefixes: { AuthCenter: "auth" },
  *   signHandler: mySignHandler,
  * });
  * const result = await transport.execute({
- *   field: "users",
+ *   field: "listStores",
  *   type: "query",
- *   variables: { page: 1, size: 20 },
  * });
- * // → GET http://localhost:5000/api/users?page=1&size=20
+ * // → GET {url}/{pathPrefix}/{modulePrefix}/{meta.route}（按生成元数据执行）
  * ```
  */
+function hasOwn(obj: object | null | undefined, key: string): boolean {
+  return obj !== null && obj !== undefined && Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function restArgError(field: string, detail: string): DomainClientError {
+  return new DomainClientError(`REST operation "${field}": ${detail}`, "INVALID_ARGUMENT");
+}
+
+function normalizeRestMethod(raw: unknown, field: string): TkwfRestMethod {
+  if (typeof raw !== "string") {
+    throw restArgError(field, "rest method metadata is missing or not a string.");
+  }
+  const method = raw.trim().toUpperCase();
+  if (!REST_METHODS.has(method)) {
+    throw restArgError(field, `unsupported REST method "${raw}" (expected one of GET/POST/PUT/PATCH/DELETE).`);
+  }
+  return method as TkwfRestMethod;
+}
+
+function normalizeRestSource(raw: unknown, field: string): TkwfRestBindingSource {
+  if (typeof raw !== "string") {
+    throw restArgError(field, "binding source is missing or not a string.");
+  }
+  switch (raw.trim().toLowerCase()) {
+    case "route":
+      return "Route";
+    case "query":
+      return "Query";
+    case "body":
+      return "Body";
+    case "none":
+      return "None";
+    default:
+      throw restArgError(field, `unsupported REST binding source "${raw}" (expected Route/Query/Body/None).`);
+  }
+}
+
+/** 仅读取对象自有属性，避免 `constructor`/`__proto__`/`toString` 等原型链键被当作参数值。 */
+function readOwnVariable(variables: Record<string, unknown> | undefined, name: string): unknown {
+  return hasOwn(variables, name) ? variables![name] : undefined;
+}
+
+/** Body JSON 序列化失败（循环引用/BigInt 等）统一归一为 `INVALID_ARGUMENT`。 */
+function serializeJsonBody(value: unknown, field: string, label: string): string {
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(value);
+  } catch (err) {
+    throw restArgError(
+      field,
+      `${label} is not JSON-serializable: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (serialized === undefined) {
+    throw restArgError(field, `${label} is not JSON-serializable.`);
+  }
+  return serialized;
+}
+
+function scalarWireString(value: unknown): string | undefined {
+  switch (typeof value) {
+    case "string":
+      return value;
+    case "number":
+    case "boolean":
+      return String(value);
+    case "bigint":
+      return value.toString();
+    default:
+      return undefined;
+  }
+}
+
+function trimRouteSlashes(value: string): string {
+  return value.replace(/^\/+/, "").replace(/\/+$/, "");
+}
+
+/**
+ * Route 占位符替换——逐行对齐 C# `ApiServiceClientBase.SubstituteRouteValues`：
+ * `{` 后取首个 `}`；未闭合余串原样透传；token trim、前导 `*` 再去 trimStart；
+ * 名截断于 `: ? =` 并 trim；空名原样保留 `{...}`；缺失/undefined/null → fail-loud；
+ * 标量转字符串后 `encodeURIComponent`（差异：`Uri.EscapeDataString` 的 5 字符集，见 ADR159）。
+ */
+function substituteRestRoute(
+  template: string,
+  routeValues: Record<string, unknown>,
+  field: string,
+): string {
+  if (!template.includes("{")) return template;
+  let out = "";
+  let i = 0;
+  while (i < template.length) {
+    const open = template.indexOf("{", i);
+    if (open < 0) {
+      out += template.slice(i);
+      break;
+    }
+    const close = template.indexOf("}", open + 1);
+    if (close < 0) {
+      out += template.slice(i);
+      break;
+    }
+    out += template.slice(i, open);
+    let token = template.slice(open + 1, close).trim();
+    if (token.startsWith("*")) token = token.slice(1).trimStart();
+    let end = -1;
+    for (const ch of [":", "?", "="]) {
+      const idx = token.indexOf(ch);
+      if (idx >= 0 && (end < 0 || idx < end)) end = idx;
+    }
+    const name = (end >= 0 ? token.slice(0, end) : token).trim();
+    if (name.length === 0) {
+      out += template.slice(open, close + 1);
+      i = close + 1;
+      continue;
+    }
+    const value = hasOwn(routeValues, name) ? routeValues[name] : undefined;
+    if (value === undefined || value === null) {
+      throw restArgError(
+        field,
+        `route placeholder "{${token}}" is missing a route value for parameter "${name}".`,
+      );
+    }
+    const scalar = scalarWireString(value);
+    if (scalar === undefined) {
+      throw restArgError(
+        field,
+        `route placeholder "{${token}}" parameter "${name}" must be a scalar value.`,
+      );
+    }
+    out += encodeURIComponent(scalar);
+    i = close + 1;
+  }
+  return out;
+}
+
+/** Query 串追加——对齐 C# `AppendQueryValues`：null/undefined 跳过、声明序、键不编码、值编码。 */
+function appendRestQuery(
+  path: string,
+  queryItems: ReadonlyArray<[string, unknown]>,
+  field: string,
+): string {
+  let out = path;
+  const separator = path.includes("?") ? "&" : "?";
+  let first = true;
+  for (const [key, value] of queryItems) {
+    if (value === undefined || value === null) continue;
+    const scalar = scalarWireString(value);
+    if (scalar === undefined) {
+      throw restArgError(field, `query parameter "${key}" must be a scalar value.`);
+    }
+    out += (first ? separator : "&") + key + "=" + encodeURIComponent(scalar);
+    first = false;
+  }
+  return out;
+}
+
 export class RestTransport extends BaseHttpTransport {
   private pathPrefix: string;
   private urlMap?: Record<string, string>;
-  private explicitBodyQueries?: ReadonlySet<string>;
+  private restOperations?: Readonly<Record<string, TkwfRestOperationMeta>>;
+  private restModulePrefixes?: Readonly<Record<string, string>>;
 
   constructor(options: RestTransportOptions) {
     super(options);
+    if (options.restModulePrefixes) {
+      for (const [key, value] of Object.entries(options.restModulePrefixes)) {
+        if (key.trim().length === 0) {
+          throw new DomainClientError(
+            "RestTransport restModulePrefixes contains an empty module key.",
+            "INVALID_ARGUMENT",
+          );
+        }
+        if (key !== key.trim()) {
+          throw new DomainClientError(
+            `RestTransport restModulePrefixes module key "${key}" must not have leading or trailing whitespace.`,
+            "INVALID_ARGUMENT",
+          );
+        }
+        if (typeof value !== "string") {
+          throw new DomainClientError(
+            `RestTransport restModulePrefixes value for module key "${key}" must be a string.`,
+            "INVALID_ARGUMENT",
+          );
+        }
+      }
+    }
     this.pathPrefix = options.pathPrefix ?? "/api";
     this.urlMap = options.urlMap;
-    this.explicitBodyQueries = options.explicitBodyQueries;
+    this.restOperations = options.restOperations;
+    this.restModulePrefixes = options.restModulePrefixes;
   }
 
   async execute<T>(operation: {
@@ -129,22 +337,173 @@ export class RestTransport extends BaseHttpTransport {
       timeoutMs, tenantId, idempotencyKey,
     } = operation;
 
-    // Resolve URL path
-    const urlPath = this.urlMap?.[field] ?? `${this.pathPrefix}/${field}`;
-
-    // Map operation type → HTTP method
-    const method: string = type === "query" ? "GET" : "POST";
-
-    // V4.9.19: 检查该 query 字段是否应发送 GET + JSON body
-    const getWithBody = type === "query" && this.explicitBodyQueries?.has(field) === true;
-
-    // Headers
     const headers: Record<string, string> = {};
     if (sessionKey) headers["X-Session-Key"] = sessionKey;
     // V1.0.12: JWT 会话 Bearer 携带
     if (bearerToken) headers["Authorization"] = `Bearer ${bearerToken}`;
-    // POST 始终需要 Content-Type；GET + body 也需要
-    if (method !== "GET" || getWithBody) headers["Content-Type"] = "application/json";
+
+    let method: string;
+    let url: string;
+    let body = "";
+
+    const meta = hasOwn(this.restOperations, field)
+      ? this.restOperations![field]
+      : undefined;
+
+    if (meta !== undefined) {
+      // ── v4.10.174 (ADR159): IR rest 元数据权威路径 ──
+      if (meta === null || typeof meta !== "object") {
+        throw restArgError(field, "rest metadata must be an object.");
+      }
+      method = normalizeRestMethod(meta.method, field);
+      if (typeof meta.route !== "string" || meta.route.trim().length === 0) {
+        throw restArgError(field, "rest metadata route must be a non-empty string.");
+      }
+      if (typeof meta.moduleKey !== "string") {
+        throw restArgError(field, "rest metadata moduleKey must be a string.");
+      }
+      if (typeof meta.moduleDefaultPrefix !== "string") {
+        throw restArgError(field, "rest metadata moduleDefaultPrefix must be a string.");
+      }
+      if (!Array.isArray(meta.bindings)) {
+        throw restArgError(field, "rest metadata bindings must be an array.");
+      }
+
+      const routeValues: Record<string, unknown> = Object.create(null);
+      const queryItems: Array<[string, unknown]> = [];
+      const bodyBindings: TkwfRestBinding[] = [];
+
+      for (const binding of meta.bindings) {
+        if (binding === null || typeof binding !== "object") {
+          throw restArgError(field, "rest binding must be an object.");
+        }
+        if (typeof binding.name !== "string" || typeof binding.wireName !== "string") {
+          throw restArgError(field, "rest binding name/wireName must be strings.");
+        }
+        if (typeof binding.isBodyWrapper !== "boolean") {
+          throw restArgError(field, "rest binding isBodyWrapper must be a boolean.");
+        }
+        if (binding.isBodyWrapper) {
+          throw restArgError(
+            field,
+            `binding "${binding.name}" is IsBodyWrapper=true (GraphQL-only); REST cannot wrap multiple body fields.`,
+          );
+        }
+        const source = normalizeRestSource(binding.source, field);
+        const wireKey = binding.wireName.length > 0 ? binding.wireName : binding.name;
+        switch (source) {
+          case "Route":
+            routeValues[wireKey] = readOwnVariable(variables, binding.name);
+            break;
+          case "Query":
+            queryItems.push([wireKey, readOwnVariable(variables, binding.name)]);
+            break;
+          case "Body":
+            bodyBindings.push(binding);
+            break;
+          case "None":
+            break;
+        }
+      }
+
+      if (bodyBindings.length > 1) {
+        throw restArgError(
+          field,
+          `multiple Body bindings are not supported (${bodyBindings.map((b) => b.name).join(", ")}).`,
+        );
+      }
+
+      const hasExplicitUrl = hasOwn(this.urlMap, field);
+      let path: string;
+      if (hasExplicitUrl) {
+        const explicitPath = this.urlMap![field];
+        if (typeof explicitPath !== "string") {
+          throw restArgError(field, "restUrlMap override must be a string path.");
+        }
+        path = substituteRestRoute(explicitPath, routeValues, field);
+      } else {
+        let prefix: string;
+        if (hasOwn(this.restModulePrefixes, meta.moduleKey)) {
+          const override = this.restModulePrefixes![meta.moduleKey];
+          if (typeof override !== "string") {
+            throw restArgError(field, `restModulePrefixes["${meta.moduleKey}"] must be a string.`);
+          }
+          prefix = override;
+        } else {
+          prefix = meta.moduleDefaultPrefix;
+        }
+        const substitutedRoute = substituteRestRoute(meta.route, routeValues, field);
+        const segments = [
+          trimRouteSlashes(this.pathPrefix),
+          trimRouteSlashes(prefix),
+          substitutedRoute.replace(/^\/+/, ""),
+        ].filter((segment) => segment.length > 0);
+        path = segments.length > 0 ? "/" + segments.join("/") : "/";
+      }
+      path = appendRestQuery(path, queryItems, field);
+
+      let bodyValue: unknown;
+      if (bodyBindings.length === 1) {
+        bodyValue = readOwnVariable(variables, bodyBindings[0].name);
+      }
+      const hasBody = bodyValue !== undefined && bodyValue !== null;
+      if ((method === "GET" || method === "HEAD") && hasBody) {
+        throw restArgError(
+          field,
+          `method ${method} cannot carry a JSON body (fetch rejects GET/HEAD bodies).`,
+        );
+      }
+      if (hasBody) {
+        body = serializeJsonBody(
+          bodyValue,
+          field,
+          `Body parameter "${bodyBindings[0].name}"`,
+        );
+        headers["Content-Type"] = "application/json";
+      }
+      url = `${this.options.url}${path}`;
+    } else if (REST_BUILTIN_CONVENTION_FIELDS.includes(field)) {
+      // ── 显式内置边界：SDK 短信门禁能力（无 IR 操作元数据；仅此三项固定 POST body）──
+      // 有意先于通用 legacy urlMap 分支：内置字段即使有 urlMap 路径覆盖也保持 POST + JSON body。
+      method = "POST";
+      const urlPath = hasOwn(this.urlMap, field)
+        ? this.urlMap![field]
+        : `${this.pathPrefix}/${field}`;
+      if (typeof urlPath !== "string") {
+        throw restArgError(field, "restUrlMap override must be a string path.");
+      }
+      url = `${this.options.url}${urlPath}`;
+      body = serializeJsonBody(variables ?? {}, field, "REST built-in request variables");
+      headers["Content-Type"] = "application/json";
+    } else if (hasOwn(this.urlMap, field)) {
+      // ── 显式逃逸口（无 meta 的 legacy urlMap override）──
+      const explicitPath = this.urlMap![field];
+      if (typeof explicitPath !== "string") {
+        throw restArgError(field, "restUrlMap override must be a string path.");
+      }
+      method = type === "query" ? "GET" : "POST";
+      if (method === "GET") {
+        const mergedVars = { ...(variables ?? {}) } as Record<string, unknown>;
+        if (selection) {
+          mergedVars.fields = RestTransport.selectionToFields(selection);
+        }
+        url = `${this.options.url}${explicitPath}${QueryString.composite(mergedVars)}`;
+      } else {
+        url = `${this.options.url}${explicitPath}`;
+        body = serializeJsonBody(variables ?? {}, field, "REST legacy request variables");
+        headers["Content-Type"] = "application/json";
+      }
+    } else {
+      throw new DomainClientError(
+        `REST operation "${field}" has no rest metadata; regenerate contract and pass restOperations ` +
+          "(or provide explicit restUrlMap override).",
+        "INVALID_ARGUMENT",
+      );
+    }
+
+    if ((method === "GET" || method === "HEAD") && body.length > 0) {
+      throw restArgError(field, `method ${method} cannot carry a JSON body.`);
+    }
 
     const timestamp = new Date().toISOString();
     const ctx: RequestContext = {
@@ -153,29 +512,6 @@ export class RestTransport extends BaseHttpTransport {
       ...(tenantId !== undefined ? { tenantId } : {}),
       ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
     };
-
-    // Build URL and body
-    let url: string;
-    let body: string;
-    if (method === "GET" && !getWithBody) {
-      // 原有 GET 逻辑：variables → query string
-      const mergedVars = { ...(variables ?? {}) } as Record<string, unknown>;
-      if (selection) {
-        // GraphQL "{ Id Name Amount }" → REST "Id,Name,Amount" for ?fields
-        mergedVars.fields = RestTransport.selectionToFields(selection);
-      }
-      const qs = QueryString.composite(mergedVars);
-      url = `${this.options.url}${urlPath}${qs}`;
-      body = "";
-    } else {
-      // POST 或 GET + body：variables → JSON body
-      url = `${this.options.url}${urlPath}`;
-      // V4.9.19: GET + body 时 selection(?fields) 仍走 query string 保持投影语义
-      if (getWithBody && selection) {
-        url += QueryString.composite({ fields: RestTransport.selectionToFields(selection) });
-      }
-      body = JSON.stringify(variables ?? {});
-    }
 
     return this.executeHttp<T>({ url, method, headers, body }, ctx);
   }

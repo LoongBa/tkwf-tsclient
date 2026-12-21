@@ -3,7 +3,13 @@ export type { ErrorCode } from "./domain-client-error";
 
 export { GraphQLTransport } from "./transport";
 export { RestTransport } from "./rest-transport";
-export type { RestTransportOptions } from "./rest-transport";
+export type {
+  RestTransportOptions,
+  TkwfRestMethod,
+  TkwfRestBindingSource,
+  TkwfRestBinding,
+  TkwfRestOperationMeta,
+} from "./rest-transport";
 export type {
   Transport,
   TransportOptions,

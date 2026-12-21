@@ -309,4 +309,35 @@ describe("DomainHostClient V1.0.12 externalLoginTransport（外部 IdP 登录通
     expect(graphqlLikeTransport.execute).not.toHaveBeenCalled();
     expect(graphqlLikeTransport.executeRawGraphQL).not.toHaveBeenCalled();
   });
+
+  it("v4.10.174: REST host options pass restOperations/restModulePrefixes to RestTransport", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      text: () => Promise.resolve(JSON.stringify({ stores: [] })),
+      json: () => Promise.resolve({ stores: [] }),
+      headers: new Headers(),
+    } as Response);
+    const host = DomainHostClient.init("test-rest", {
+      endpoint: "http://localhost:5000",
+      transportType: "rest",
+      restOperations: {
+        listStores: {
+          method: "GET",
+          route: "/store-info/list-stores",
+          moduleKey: "StoreInfo",
+          moduleDefaultPrefix: "store",
+          bindings: [],
+        },
+      },
+      restModulePrefixes: { StoreInfo: "merchant" },
+    });
+    const res = await host.GetGuest().query("listStores");
+    expect(res).toEqual({ stores: [] });
+    expect(fetchSpy.mock.calls[0][0]).toBe(
+      "http://localhost:5000/api/merchant/store-info/list-stores",
+    );
+    expect(fetchSpy.mock.calls[0][1]?.method).toBe("GET");
+    vi.restoreAllMocks();
+  });
 });

@@ -426,7 +426,7 @@ export function renderTsClient(ir: ContractIR): string {
     "// Do not edit manually. Regenerate from contract.ir.json (tkwf-contract emit).",
     `// contractHash: ${ir.contractHash}`,
     "",
-    'import type { ChainablePromise, TkwfCallOptions } from "@tkwf/tsclient";',
+    'import type { ChainablePromise, TkwfCallOptions, TkwfRestOperationMeta } from "@tkwf/tsclient";',
     "",
     "// ===== Query Operations =====",
     "export const Query = {",
@@ -480,6 +480,36 @@ export function renderTsClient(ir: ContractIR): string {
   }
   lines.push("} as const;", "");
 
+  // ===== REST Operations Metadata (v4.10.174 / ADR159) =====
+  lines.push("// ===== REST Operations Metadata (v4.10.174 / ADR159) =====");
+  lines.push("export const restOperations: Readonly<Record<string, TkwfRestOperationMeta>> = {");
+  for (const op of sortedOps) {
+    const rest = op.rest;
+    if (!rest) continue;
+    const entries: string[] = [
+      `method: ${JSON.stringify(rest.method)}`,
+      `route: ${JSON.stringify(rest.route)}`,
+      `moduleKey: ${JSON.stringify(rest.moduleKey)}`,
+      `moduleDefaultPrefix: ${JSON.stringify(rest.moduleDefaultPrefix)}`,
+    ];
+    if (rest.subDomain !== undefined) {
+      entries.push(`subDomain: ${JSON.stringify(rest.subDomain)}`);
+    }
+    if (rest.subDomainRoutePrefix !== undefined) {
+      entries.push(`subDomainRoutePrefix: ${JSON.stringify(rest.subDomainRoutePrefix)}`);
+    }
+    const bindings = rest.bindings
+      .map(
+        (b) =>
+          `{ name: ${JSON.stringify(b.name)}, source: ${JSON.stringify(b.source)}, ` +
+          `wireName: ${JSON.stringify(b.wireName)}, isBodyWrapper: ${b.isBodyWrapper ? "true" : "false"} }`,
+      )
+      .join(", ");
+    entries.push(`bindings: [${bindings}]`);
+    lines.push(`  ${op.field}: { ${entries.join(", ")} },`);
+  }
+  lines.push("};", "");
+
   // ===== Schema Types =====
   if (generatedInterfaces.length > 0) {
     lines.push("// ===== Schema Types (Auto-generated from schema.graphql) =====");
@@ -515,6 +545,7 @@ export function renderTsClient(ir: ContractIR): string {
     "operationSelection",
     "operationKinds",
     "operationVariableTypes",
+    "restOperations",
   ]);
   for (const iface of generatedInterfaces) topLevelSymbols.add(iface.typeName);
   for (const iface of argInterfaces) topLevelSymbols.add(iface.argTypeName);

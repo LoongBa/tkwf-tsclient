@@ -1,9 +1,10 @@
 // v4.10.169 (ADR150 / S1.3): IR → ts-client.g.ts / GraphQL_Api.md 发射器测试
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { extractContractIR, renderTsClient, renderGraphQLApiDoc } from "./index";
 import type { ContractIR } from "./extract";
+import { RestTransport, type TkwfRestOperationMeta } from "../rest-transport";
 
 const fixture = (name: string): string =>
   fileURLToPath(new URL(`../../test-fixtures/parity/${name}`, import.meta.url));
@@ -23,12 +24,25 @@ describe("S1.3 TS client emitter (IR only)", () => {
     const ts = renderTsClient(ir);
 
     expect(ts).toContain(`// contractHash: ${ir.contractHash}`);
-    expect(ts).toContain('import type { ChainablePromise, TkwfCallOptions } from "@tkwf/tsclient";');
+    expect(ts).toContain('import type { ChainablePromise, TkwfCallOptions, TkwfRestOperationMeta } from "@tkwf/tsclient";');
     expect(ts).toContain("export const Query = {");
     expect(ts).toContain("export const Mutation = {");
     expect(ts).toContain("export const operationSelection = {");
     expect(ts).toContain("export const operationKinds:");
     expect(ts).toContain("export const operationVariableTypes:");
+
+    // v4.10.174 (ADR159): REST IR 元数据权威输出（controller 级 module 字段 + binding 原序）
+    expect(ts).toContain("export const restOperations: Readonly<Record<string, TkwfRestOperationMeta>> = {");
+    expect(ts).toContain(
+      '  getChannelConfigs: { method: "GET", route: "/channel-configs", moduleKey: "", moduleDefaultPrefix: "", bindings: [] },',
+    );
+    expect(ts).toContain(
+      '  loginByPassword: { method: "POST", route: "/login", moduleKey: "AuthCenter", moduleDefaultPrefix: "auth", ' +
+        'bindings: [{ name: "input", source: "Body", wireName: "request", isBodyWrapper: false }] },',
+    );
+    expect(ts).toContain(
+      '  ping: { method: "GET", route: "/ping", moduleKey: "", moduleDefaultPrefix: "", bindings: [] },',
+    );
 
     // 服务名来自 api-contract 权威 controller Name（去 Controller 后缀），不是前缀启发式
     expect(ts).toContain("export interface SystemService {");
@@ -75,6 +89,70 @@ describe("S1.3 TS client emitter (IR only)", () => {
     expect(ts).toContain("  names?: Array<string | null> | null;");
     expect(ts).toContain("  labels?: Array<string> | null;");
     expect(ts).toContain("  ids: Array<number>;");
+  });
+
+  it("v4.10.174: emitted restOperations drives RestTransport (emit -> runtime chain)", async () => {
+    const ir = await loadIr();
+    const ts = renderTsClient(ir);
+    const match = ts.match(/export const restOperations:[^=]+= (\{[\s\S]*?\n\});/);
+    expect(match).not.toBeNull();
+    const restOperations = new Function(`return (${match![1]});`)() as Record<
+      string,
+      TkwfRestOperationMeta
+    >;
+    expect(restOperations.loginByPassword).toEqual({
+      method: "POST",
+      route: "/login",
+      moduleKey: "AuthCenter",
+      moduleDefaultPrefix: "auth",
+      bindings: [{ name: "input", source: "Body", wireName: "request", isBodyWrapper: false }],
+    });
+    expect(restOperations.ping.route).toBe("/ping");
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: () => Promise.resolve("{}"),
+      json: () => Promise.resolve({}),
+      headers: new Headers(),
+    } as Response);
+    try {
+      const transport = new RestTransport({ url: "http://localhost:5000", restOperations });
+      await transport.execute({
+        field: "loginByPassword",
+        type: "mutation",
+        variables: { input: { userName: "u", password: "p" } },
+      });
+      expect(fetchSpy.mock.calls[0][0]).toBe("http://localhost:5000/api/auth/login");
+      expect(fetchSpy.mock.calls[0][1]?.method).toBe("POST");
+      expect(fetchSpy.mock.calls[0][1]?.body).toBe('{"userName":"u","password":"p"}');
+
+      await transport.execute({ field: "ping", type: "query" });
+      expect(fetchSpy.mock.calls[1][0]).toBe("http://localhost:5000/api/ping");
+      expect(fetchSpy.mock.calls[1][1]?.method).toBe("GET");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("v4.10.174: emits optional subDomain fields and empty {} when no operation has rest metadata", async () => {
+    const ir = await loadIr();
+    const login = ir.operations.find((o) => o.field === "loginByPassword")!;
+    login.rest = { ...login.rest!, subDomain: "tenant", subDomainRoutePrefix: "t" };
+    const ts = renderTsClient(ir);
+    expect(ts).toContain(
+      'subDomain: "tenant", subDomainRoutePrefix: "t", bindings:',
+    );
+    expect(ts.indexOf('subDomain: "tenant"')).toBeLessThan(
+      ts.indexOf('subDomainRoutePrefix: "t"'),
+    );
+
+    const emptyIr = await loadIr();
+    for (const op of emptyIr.operations) delete op.rest;
+    const tsEmpty = renderTsClient(emptyIr);
+    expect(tsEmpty).toContain(
+      "export const restOperations: Readonly<Record<string, TkwfRestOperationMeta>> = {\n};",
+    );
   });
 
   it("S3 审核 M-2/M-3: list return element nullability + interface rendered in service signatures", async () => {

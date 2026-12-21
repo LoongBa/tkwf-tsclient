@@ -65,7 +65,11 @@ describe("S2a runtime fixes (v4.10.169 / ADR152)", () => {
         messageArgs: ["a"],
         traceId: "trace-rest-1",
       }, 401);
-      const transport = new RestTransport({ url: "http://localhost", retry: { maxAttempts: 1, baseDelaySeconds: 0, maxDelaySeconds: 0, jitter: false, retryOn: [] } });
+      const transport = new RestTransport({
+        url: "http://localhost",
+        retry: { maxAttempts: 1, baseDelaySeconds: 0, maxDelaySeconds: 0, jitter: false, retryOn: [] },
+        restOperations: { x: { method: "GET", route: "/x", moduleKey: "", moduleDefaultPrefix: "", bindings: [] } },
+      });
 
       const err = await transport.execute({ field: "x", type: "query" }).catch((e) => e as DomainClientError);
       expect(err).toBeInstanceOf(DomainClientError);
@@ -291,7 +295,11 @@ describe("S2a runtime fixes (v4.10.169 / ADR152)", () => {
 
     it("REST transport + host options propagate X-Tenant-Id", async () => {
       const fetchMock = vi.mocked(fetch);
-      const t = new RestTransport({ url: "http://localhost", tenantId: "99" });
+      const t = new RestTransport({
+        url: "http://localhost",
+        tenantId: "99",
+        restOperations: { ping: { method: "GET", route: "/ping", moduleKey: "", moduleDefaultPrefix: "", bindings: [] } },
+      });
       mockFetchBody({ ok: true });
       await t.execute({ field: "ping", type: "query" });
       expect((fetchMock.mock.calls[0][1]!.headers as Record<string, string>)["X-Tenant-Id"]).toBe("99");

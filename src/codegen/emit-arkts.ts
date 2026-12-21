@@ -2071,6 +2071,23 @@ function renderManifest(plan: Plan): string {
   const ir = plan.ir;
   const lines: string[] = [];
   lines.push("/** Contract manifest used by CI parity checks and consumer diagnostics. */");
+  lines.push("export interface TkwfRestBinding {");
+  lines.push("  name: string;");
+  lines.push("  source: string;");
+  lines.push("  wireName: string;");
+  lines.push("  isBodyWrapper: boolean;");
+  lines.push("}");
+  lines.push("");
+  lines.push("export interface TkwfRestOperationMeta {");
+  lines.push("  method: string;");
+  lines.push("  route: string;");
+  lines.push("  moduleKey: string;");
+  lines.push("  moduleDefaultPrefix: string;");
+  lines.push("  subDomain?: string;");
+  lines.push("  subDomainRoutePrefix?: string;");
+  lines.push("  bindings: Array<TkwfRestBinding>;");
+  lines.push("}");
+  lines.push("");
   lines.push("export class TkwfContractManifest {");
   lines.push("  static readonly irSchemaVersion: number = 1;");
   lines.push(`  static readonly schemaVersion: number = ${typeof ir.schemaVersion === "number" ? ir.schemaVersion : 1};`);
@@ -2103,6 +2120,42 @@ function renderManifest(plan: Plan): string {
     lines.push(`    ${arkString(key)}: ${arkString(plan.aliases.get(key)!)},`);
   }
   lines.push("  };");
+  const restOps = ir.operations
+    .filter((o) => o.rest != null)
+    .slice()
+    .sort((a, b) => cmp(a.field, b.field));
+  if (restOps.length === 0) {
+    lines.push("  static readonly restOperations: Record<string, TkwfRestOperationMeta> = {};");
+  } else {
+    lines.push("  static readonly restOperations: Record<string, TkwfRestOperationMeta> = {");
+    for (const op of restOps) {
+      const rest = op.rest;
+      if (rest == null) continue;
+      lines.push(`    ${arkString(op.field)}: {`);
+      lines.push(`      method: ${arkString(rest.method)},`);
+      lines.push(`      route: ${arkString(rest.route)},`);
+      lines.push(`      moduleKey: ${arkString(rest.moduleKey)},`);
+      lines.push(`      moduleDefaultPrefix: ${arkString(rest.moduleDefaultPrefix)},`);
+      if (rest.subDomain !== undefined) lines.push(`      subDomain: ${arkString(rest.subDomain)},`);
+      if (rest.subDomainRoutePrefix !== undefined) {
+        lines.push(`      subDomainRoutePrefix: ${arkString(rest.subDomainRoutePrefix)},`);
+      }
+      if (rest.bindings.length === 0) {
+        lines.push("      bindings: [],");
+      } else {
+        lines.push("      bindings: [");
+        for (const binding of rest.bindings) {
+          lines.push(
+            `        { name: ${arkString(binding.name)}, source: ${arkString(binding.source)}, ` +
+              `wireName: ${arkString(binding.wireName)}, isBodyWrapper: ${binding.isBodyWrapper ? "true" : "false"} },`,
+          );
+        }
+        lines.push("      ],");
+      }
+      lines.push("    },");
+    }
+    lines.push("  };");
+  }
   lines.push("}");
   const consumerErrorCodes = collectConsumerErrorCodes(plan);
   if (consumerErrorCodes.length > 0) {

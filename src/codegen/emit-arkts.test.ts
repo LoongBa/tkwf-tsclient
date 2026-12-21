@@ -157,6 +157,14 @@ describe("ArkTS emitter (shared IR -> 9 contract files)", () => {
     expect(out["manifest.ets"]).toContain("static readonly typeCount: number = 18;");
     expect(out["manifest.ets"]).toContain("static readonly queryableEntityCount: number = 2;");
     expect(out["manifest.ets"]).toContain("'apiQuery:PaymentLog': 'paymentLogQuery_'");
+    // v4.10.174 (ADR159): rest metadata as structured member (not re-exported; SDK export list unchanged)
+    expect(out["manifest.ets"]).toContain("export interface TkwfRestOperationMeta {");
+    expect(out["manifest.ets"]).toContain("static readonly restOperations: Record<string, TkwfRestOperationMeta> = {");
+    expect(out["manifest.ets"]).toContain("'loginByPassword': {");
+    expect(out["manifest.ets"]).toContain("method: 'POST',");
+    expect(out["manifest.ets"]).toContain("moduleKey: 'AuthCenter',");
+    expect(out["manifest.ets"]).toContain("source: 'Body'");
+    expect(out["Index.ets"]).not.toContain("TkwfRestOperationMeta");
 
     expect(out["Index.ets"]).toContain("} from './enums';");
     expect(out["Index.ets"]).toContain("} from './inputs';");
@@ -204,6 +212,39 @@ describe("ArkTS emitter (shared IR -> 9 contract files)", () => {
     expect(text).not.toContain("oneOf");
     expect(text).not.toContain("implements");
     expect(text).not.toContain("unions");
+  });
+
+  it("v4.10.174: renders structured restOperations, optional subDomain fields, binding order, and empty {}", () => {
+    const emptyManifest = renderArktsContract(baseIr())["manifest.ets"];
+    expect(emptyManifest).toContain(
+      "static readonly restOperations: Record<string, TkwfRestOperationMeta> = {};",
+    );
+
+    const ir = baseIr();
+    ir.operations[0].rest = {
+      method: "GET",
+      route: "/items/{id}",
+      moduleKey: "Items",
+      moduleDefaultPrefix: "items",
+      subDomain: "tenant",
+      subDomainRoutePrefix: "t",
+      exposed: true,
+      bindings: [
+        { name: "id", source: "Route", wireName: "id", isBodyWrapper: false },
+        { name: "request", source: "Body", wireName: "request", isBodyWrapper: false },
+      ],
+    };
+    const manifest = renderArktsContract(ir)["manifest.ets"];
+    expect(manifest).toContain("'ping': {");
+    expect(manifest).toContain("method: 'GET',");
+    expect(manifest).toContain("route: '/items/{id}',");
+    expect(manifest).toContain("subDomain: 'tenant',");
+    expect(manifest).toContain("subDomainRoutePrefix: 't',");
+    expect(manifest).toContain("        { name: 'id', source: 'Route', wireName: 'id', isBodyWrapper: false },");
+    expect(manifest).toContain("        { name: 'request', source: 'Body', wireName: 'request', isBodyWrapper: false },");
+    expect(manifest.indexOf("name: 'id', source: 'Route'")).toBeLessThan(
+      manifest.indexOf("name: 'request', source: 'Body'"),
+    );
   });
 
   it("escapes reserved type/member/operation names deterministically and records aliases (wire names unchanged)", () => {

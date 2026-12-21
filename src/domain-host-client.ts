@@ -7,7 +7,7 @@ import {
   type RequestContext,
   type ResponseContext,
 } from "./transport";
-import { RestTransport } from "./rest-transport";
+import { RestTransport, type TkwfRestOperationMeta } from "./rest-transport";
 import { TkwfEventBus, type EventHandler } from "./event";
 
 export type GlobalErrorHandler = (error: DomainClientError) => void;
@@ -31,11 +31,15 @@ export interface DomainHostClientOptions {
   /** Explicit URL path overrides for REST transport. Only applies when transportType="rest". */
   restUrlMap?: Record<string, string>;
   /**
-   * V4.9.19: REST query field names that should send GET + JSON body.
-   * Passed through to `RestTransport.explicitBodyQueries`.
-   * Only applies when transportType="rest".
+   * v4.10.174 (ADR159): 权威 REST 操作元数据（生成常量 `restOperations`）。
+   * 透传到 `RestTransport.restOperations`。仅当 transportType="rest" 生效。
    */
-  restExplicitBodyQueries?: ReadonlySet<string>;
+  restOperations?: Readonly<Record<string, TkwfRestOperationMeta>>;
+  /**
+   * v4.10.174 (ADR159): 运行期模块前缀覆盖（模块键 → 前缀；空串清除前缀）。
+   * 透传到 `RestTransport.restModulePrefixes`。仅当 transportType="rest" 生效。
+   */
+  restModulePrefixes?: Readonly<Record<string, string>>;
   /**
    * Storage implementation for session key persistence.
    *
@@ -127,7 +131,8 @@ export class DomainHostClient {
   private transportType: "graphql" | "rest";
   private restPathPrefix?: string;
   private restUrlMap?: Record<string, string>;
-  private restExplicitBodyQueries?: ReadonlySet<string>;
+  private restOperations?: Readonly<Record<string, TkwfRestOperationMeta>>;
+  private restModulePrefixes?: Readonly<Record<string, string>>;
   private storage?: Storage;
   private retry?: DomainHostClientOptions["retry"];
   private selectionMap?: Record<string, string>;
@@ -173,7 +178,8 @@ export class DomainHostClient {
     this.transportType = options?.transportType ?? "graphql";
     this.restPathPrefix = options?.restPathPrefix;
     this.restUrlMap = options?.restUrlMap;
-    this.restExplicitBodyQueries = options?.restExplicitBodyQueries;
+    this.restOperations = options?.restOperations;
+    this.restModulePrefixes = options?.restModulePrefixes;
     this.storage = options?.storage;
     this.authRequiredHandler = options?.onAuthRequired;
     this.authFailedHandler = options?.onAuthFailed;
@@ -391,7 +397,8 @@ export class DomainHostClient {
         ...opts,
         pathPrefix: this.restPathPrefix,
         urlMap: this.restUrlMap,
-        explicitBodyQueries: this.restExplicitBodyQueries,
+        restOperations: this.restOperations,
+        restModulePrefixes: this.restModulePrefixes,
       });
     } else {
       this.cachedTransport = new GraphQLTransport(opts);
