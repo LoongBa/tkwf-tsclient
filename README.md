@@ -3,6 +3,8 @@
 TypeScript Domain 客户端 SDK，为 [TKWF](https://github.com/LoongBa/TKW.Framework) 框架设计的全功能前端客户端。
 同时支持 **GraphQL**（HotChocolate 服务端）和 **REST** 两种传输协议。
 
+> **Related repositories**: Dart/Flutter client [`LoongBa/tkwf-dart-client`](https://github.com/LoongBa/tkwf-dart-client) · ArkTS/HarmonyOS client [`LoongBa/tkwf-arkts-client`](https://github.com/LoongBa/tkwf-arkts-client) · Shared contract IR (`contract.ir.json`) is extracted by this package's `tkwf-contract` CLI; TS emitter, Dart emitter (in the Dart repo) and ArkTS emitter (`emit-arkts`) all render that same IR.
+
 ---
 
 ## 安装
@@ -870,7 +872,8 @@ The "@tanstack/query-core" package is required for the RPC cache. Install it: np
 ## 开发
 
 ```bash
-npm test       # 运行测试（379 tests across 15 test files）
+npm run build  # 编译 dist/（含 tkwf-contract CLI）
+npm test       # 运行测试（22 test files / 503 tests）
 npm run test   # vitest
 ```
 
