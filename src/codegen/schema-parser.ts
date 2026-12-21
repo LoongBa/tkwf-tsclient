@@ -11,6 +11,7 @@ import type {
   FieldDefinitionNode, InputValueDefinitionNode,
   TypeNode, NamedTypeNode, ListTypeNode, NonNullTypeNode,
   StringValueNode,
+  UnionTypeDefinitionNode,
 } from "graphql";
 
 // ── 导出类型 ──
@@ -26,6 +27,8 @@ export interface ParsedArg {
   isList: boolean;
   /** 列表元素是否非空（`[Int!]` 的 `!`），仅 isList=true 时有效 */
   listElemNonNull?: boolean;
+  /** 嵌套列表（列表深度 > 1，如 `[[Int]]`）；ArkTS emitter 以此 fail-loud（additive，缺省省略） */
+  nestedList?: true;
   defaultValue?: string;
 }
 
@@ -38,6 +41,8 @@ export interface ParsedOperation {
   returnIsNonNull: boolean;
   /** 返回列表元素是否非空（`[T!]` 的 `!`），仅 returnIsList=true 时有效 */
   returnListElemNonNull: boolean;
+  /** 返回类型为嵌套列表（additive，缺省省略） */
+  nestedList?: true;
   description?: string;
 }
 
@@ -48,6 +53,8 @@ export interface ParsedField {
   isList: boolean;
   /** 列表元素是否非空（`[T!]` 的 `!`），仅 isList=true 时有效（v4.10.169 S1 审核 MAJOR-2） */
   listElemNonNull?: boolean;
+  /** 嵌套列表（additive，缺省省略） */
+  nestedList?: true;
   description?: string;
   isScalar: boolean;
 }
@@ -57,12 +64,18 @@ export interface ParsedType {
   kind: "object" | "interface" | "input" | "enum";
   fields: ParsedField[];
   enumValues?: string[];
+  /** v4.10.170：输入类型带 `@oneOf` 指令（additive，缺省省略） */
+  oneOf?: true;
+  /** v4.10.170：SDL `implements A & B`（additive，缺省省略） */
+  implements?: string[];
   description?: string;
 }
 
 export interface ParsedSchema {
   operations: ParsedOperation[];
   types: ParsedType[];
+  /** v4.10.170：SDL union 类型名（additive，无 union 时省略） */
+  unions?: string[];
   source: string;
 }
 
@@ -75,10 +88,17 @@ const SCALAR_SET = new Set<string>([
 
 // ── 类型解包辅助 ──
 
-function stripWrapper(t: TypeNode): { namedType: string; isNonNull: boolean; isList: boolean; listElemNonNull: boolean } {
+function isListWrapperType(t: TypeNode): boolean {
+  if (t.kind === "ListType") return true;
+  if (t.kind === "NonNullType") return (t as NonNullTypeNode).type.kind === "ListType";
+  return false;
+}
+
+function stripWrapper(t: TypeNode): { namedType: string; isNonNull: boolean; isList: boolean; listElemNonNull: boolean; nestedList: boolean } {
   let isOuterNonNull = false;
   let isOuterList = false;
   let listElemNonNull = false;
+  let nestedList = false;
   let current: TypeNode = t;
 
   // 剥外层非空
@@ -97,13 +117,19 @@ function stripWrapper(t: TypeNode): { namedType: string; isNonNull: boolean; isL
       listElemNonNull = true;
       current = (current as NonNullTypeNode).type;
     }
+    // 嵌套列表（additive 标记，供上层 emitter fail-loud；保持既有单层解析行为）
+    if (isListWrapperType(current)) {
+      nestedList = true;
+    }
+  } else if (isListWrapperType(current)) {
+    nestedList = true;
   }
 
   const namedType = current.kind === "NamedType"
     ? (current as NamedTypeNode).name.value
     : extractNamedType(current);
 
-  return { namedType, isNonNull: isOuterNonNull, isList: isOuterList, listElemNonNull };
+  return { namedType, isNonNull: isOuterNonNull, isList: isOuterList, listElemNonNull, nestedList };
 }
 
 function extractNamedType(t: TypeNode): string {
@@ -119,34 +145,36 @@ function getDescription(node: { description?: StringValueNode | null; leadingCom
 
 // ── 字段解析 ──
 
-interface FieldParseResult { name: string; gqlType: string; isNonNull: boolean; isList: boolean; listElemNonNull: boolean; description?: string }
+interface FieldParseResult { name: string; gqlType: string; isNonNull: boolean; isList: boolean; listElemNonNull: boolean; nestedList: boolean; description?: string }
 
 function parseField(field: FieldDefinitionNode): FieldParseResult {
-  const { namedType, isNonNull, isList, listElemNonNull } = stripWrapper(field.type);
+  const { namedType, isNonNull, isList, listElemNonNull, nestedList } = stripWrapper(field.type);
   return {
     name: field.name.value,
     gqlType: namedType,
     isNonNull,
     isList,
     listElemNonNull,
+    nestedList,
     description: getDescription(field),
   };
 }
 
 function parseFieldFromInputValue(field: InputValueDefinitionNode): FieldParseResult {
-  const { namedType, isNonNull, isList, listElemNonNull } = stripWrapper(field.type);
+  const { namedType, isNonNull, isList, listElemNonNull, nestedList } = stripWrapper(field.type);
   return {
     name: field.name.value,
     gqlType: namedType,
     isNonNull,
     isList,
     listElemNonNull,
+    nestedList,
     description: getDescription(field),
   };
 }
 
 function parseArg(arg: InputValueDefinitionNode): ParsedArg {
-  const { namedType, isNonNull, isList, listElemNonNull } = stripWrapper(arg.type);
+  const { namedType, isNonNull, isList, listElemNonNull, nestedList } = stripWrapper(arg.type);
   let defaultValue: string | undefined;
   if (arg.defaultValue) {
     switch (arg.defaultValue.kind) {
@@ -171,68 +199,72 @@ function parseArg(arg: InputValueDefinitionNode): ParsedArg {
     isNonNull,
     isList,
     listElemNonNull,
+    ...(nestedList ? { nestedList: true as const } : {}),
     defaultValue,
   };
 }
 
+function parseDirectiveNames(node: { directives?: ReadonlyArray<{ name: { value: string } }> }): string[] {
+  return (node.directives ?? []).map((d) => d.name.value);
+}
+
+function parseInterfaceNames(node: { interfaces?: ReadonlyArray<{ name: { value: string } }> }): string[] {
+  return (node.interfaces ?? []).map((i) => i.name.value);
+}
+
 // ── 类型定义解析 ──
 
+function withFieldMeta(field: FieldParseResult, isScalar: boolean): ParsedField {
+  return {
+    name: field.name,
+    gqlType: field.gqlType,
+    isNonNull: field.isNonNull,
+    isList: field.isList,
+    ...(field.isList && field.listElemNonNull ? { listElemNonNull: true } : {}),
+    ...(field.nestedList ? { nestedList: true } : {}),
+    description: field.description,
+    isScalar,
+  };
+}
+
 function parseObjectType(def: ObjectTypeDefinitionNode): ParsedType {
+  const impl = parseInterfaceNames(def);
   return {
     name: def.name.value,
     kind: "object",
     fields: (def.fields ?? []).map((f) => {
-      const { name, gqlType, isNonNull, isList, listElemNonNull, description } = parseField(f);
-      return {
-        name,
-        gqlType,
-        isNonNull,
-        isList,
-        ...(isList && listElemNonNull ? { listElemNonNull: true } : {}),
-        description,
-        isScalar: SCALAR_SET.has(gqlType),
-      };
+      const meta = parseField(f);
+      return withFieldMeta(meta, SCALAR_SET.has(meta.gqlType));
     }),
+    ...(impl.length > 0 ? { implements: impl } : {}),
     description: getDescription(def),
   };
 }
 
 function parseInputType(def: InputObjectTypeDefinitionNode): ParsedType {
+  const oneOf = parseDirectiveNames(def).includes("oneOf");
   return {
     name: def.name.value,
     kind: "input",
     fields: (def.fields ?? []).map((f) => {
-      const { name, gqlType, isNonNull, isList, listElemNonNull, description } = parseFieldFromInputValue(f);
-      return {
-        name,
-        gqlType,
-        isNonNull,
-        isList,
-        ...(isList && listElemNonNull ? { listElemNonNull: true } : {}),
-        description,
-        isScalar: SCALAR_SET.has(gqlType),
-      };
+      const meta = parseFieldFromInputValue(f);
+      return withFieldMeta(meta, SCALAR_SET.has(meta.gqlType));
     }),
+    ...(oneOf ? { oneOf: true } : {}),
     description: getDescription(def),
   };
 }
 
 function parseInterfaceType(def: InterfaceTypeDefinitionNode): ParsedType {
+  const impl = parseInterfaceNames(def);
   return {
     name: def.name.value,
     kind: "interface",
     fields: (def.fields ?? []).map((f) => {
-      const { name, gqlType, isNonNull, isList, listElemNonNull, description } = parseField(f);
-      return {
-        name,
-        gqlType,
-        isNonNull,
-        isList,
-        ...(isList && listElemNonNull ? { listElemNonNull: true } : {}),
-        description,
-        isScalar: SCALAR_SET.has(gqlType),
-      };
+      const meta = parseField(f);
+      return withFieldMeta(meta, SCALAR_SET.has(meta.gqlType));
     }),
+    ...(impl.length > 0 ? { implements: impl } : {}),
     description: getDescription(def),
   };
 }
@@ -269,6 +301,7 @@ export async function parseGraphQLSchema(schemaText: string): Promise<ParsedSche
 
   const operations: ParsedOperation[] = [];
   const types: ParsedType[] = [];
+  const unions: string[] = [];
   const ROOT_TYPES = new Set(["Query", "Mutation", "Subscription"]);
 
   for (const def of doc.definitions) {
@@ -281,7 +314,7 @@ export async function parseGraphQLSchema(schemaText: string): Promise<ParsedSche
           // Query / Mutation → 提取为操作
           const kind = name === "Mutation" ? "mutation" : "query";
           for (const field of objDef.fields ?? []) {
-            const { namedType, isNonNull, isList, listElemNonNull } = stripWrapper(field.type);
+            const { namedType, isNonNull, isList, listElemNonNull, nestedList } = stripWrapper(field.type);
             operations.push({
               name: field.name.value,
               kind,
@@ -290,6 +323,7 @@ export async function parseGraphQLSchema(schemaText: string): Promise<ParsedSche
               returnIsList: isList,
               returnIsNonNull: isNonNull,
               returnListElemNonNull: listElemNonNull,
+              ...(nestedList ? { nestedList: true as const } : {}),
               description: getDescription(field),
             });
           }
@@ -310,9 +344,18 @@ export async function parseGraphQLSchema(schemaText: string): Promise<ParsedSche
         types.push(parseEnumType(def as EnumTypeDefinitionNode));
         break;
       }
-      // ScalarTypeDefinition / UnionTypeDefinition / DirectiveDefinition 等暂不处理
+      case "UnionTypeDefinition": {
+        unions.push((def as UnionTypeDefinitionNode).name.value);
+        break;
+      }
+      // ScalarTypeDefinition / DirectiveDefinition 等暂不处理
     }
   }
 
-  return { operations, types, source: schemaText };
+  return {
+    operations,
+    types,
+    ...(unions.length > 0 ? { unions } : {}),
+    source: schemaText,
+  };
 }

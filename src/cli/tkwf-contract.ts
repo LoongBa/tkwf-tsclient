@@ -1,19 +1,25 @@
 #!/usr/bin/env node
 // v4.10.169 (ADR150 / S1): tkwf-contract CLI —— 契约抽取 + 发射 + 漂移门禁
+// v4.10.170 (ADR154): + ArkTS emitter (emit-arkts / emit-arkts-error-codes)
 // 用法：
 //   tkwf-contract extract --schema <file> --api-contract <file> --error-codes <file> \
 //     [--config <file>] [--domain <name>] --out <file> [--check]
 //   tkwf-contract emit --ir <contract.ir.json> [--out <ts-client.g.ts>] [--doc-out <GraphQL_Api.md>] [--check]
+//   tkwf-contract emit-arkts --ir <contract.ir.json> --out <dir> [--check]
+//   tkwf-contract emit-arkts-error-codes --error-codes <file> --out <file> [--check]
 //   tkwf-contract error-codes --error-codes <file> --out <file> [--check]
-import { readFileSync, writeFileSync, existsSync, mkdirSync, realpathSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync, rmSync, realpathSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   extractContractIR,
   renderTsErrorCodes,
   renderTsClient,
   renderGraphQLApiDoc,
+  renderArktsContract,
+  renderArktsServerErrorCodes,
   type ContractIR,
+  type ErrorCodesLike,
 } from "../codegen/index.js";
 
 interface CommandOptionSpec {
@@ -33,6 +39,16 @@ const COMMAND_OPTIONS: Record<string, CommandOptionSpec> = {
     value: ["ir", "out", "doc-out"],
     flag: ["check"],
     required: ["ir"],
+  },
+  "emit-arkts": {
+    value: ["ir", "out"],
+    flag: ["check"],
+    required: ["ir", "out"],
+  },
+  "emit-arkts-error-codes": {
+    value: ["error-codes", "out"],
+    flag: ["check"],
+    required: ["error-codes", "out"],
   },
   "error-codes": {
     value: ["error-codes", "out"],
@@ -162,16 +178,94 @@ function runErrorCodes(args: string[]): void {
   console.log(`[tkwf-contract] TS error-codes OK${check ? " (--check)" : ""} → ${outPath}`);
 }
 
+function runEmitArkts(args: string[]): void {
+  const opts = parseOptions("emit-arkts", args);
+  const irPath = resolve(requireOption(opts, "ir"));
+  const outDir = resolve(requireOption(opts, "out"));
+  const check = opts.get("check") === true;
+  const ir = readJson(irPath, "contract.ir") as ContractIR;
+  const files = renderArktsContract(ir);
+  const names = Object.keys(files).sort();
+
+  if (check) {
+    if (!existsSync(outDir) || !statSync(outDir).isDirectory()) {
+      throw new Error(`[tkwf-contract] emit-arkts --check 失败：输出目录不存在：${outDir}`);
+    }
+    const problems: string[] = [];
+    for (const name of names) {
+      const filePath = join(outDir, name);
+      if (!existsSync(filePath) || !statSync(filePath).isFile()) {
+        problems.push(`缺失 ${name}`);
+        continue;
+      }
+      const actual = readFileSync(filePath, "utf8");
+      if (actual !== files[name]) problems.push(`漂移 ${name}`);
+    }
+    const expectedSet = new Set(names);
+    for (const name of readdirSync(outDir).sort()) {
+      if (!name.endsWith(".ets") || expectedSet.has(name)) continue;
+      if (statSync(join(outDir, name)).isFile()) problems.push(`多余文件 ${name}`);
+    }
+    if (problems.length > 0) {
+      throw new Error(`[tkwf-contract] emit-arkts --check 失败（契约产物与 IR 不一致）：${problems.join("；")}`);
+    }
+    console.log(`[tkwf-contract] ArkTS contract OK (--check): ${names.length} files → ${outDir}`);
+    return;
+  }
+
+  if (existsSync(outDir) && !statSync(outDir).isDirectory()) {
+    throw new Error(`[tkwf-contract] emit-arkts 输出路径不是目录：${outDir}`);
+  }
+  if (!existsSync(outDir)) mkdirSync(outDir, { recursive: true });
+  for (const name of names) writeFileSync(join(outDir, name), files[name], "utf8");
+
+  const expectedSet = new Set(names);
+  const removed: string[] = [];
+  const foreign: string[] = [];
+  for (const name of readdirSync(outDir).sort()) {
+    if (!name.endsWith(".ets") || expectedSet.has(name)) continue;
+    const filePath = join(outDir, name);
+    if (!statSync(filePath).isFile()) continue;
+    const head = readFileSync(filePath, "utf8").slice(0, 512);
+    if (head.includes("GENERATED — DO NOT EDIT. generator=tkwf_arkts_codegen")) {
+      rmSync(filePath);
+      removed.push(name);
+    } else {
+      foreign.push(name);
+    }
+  }
+  if (removed.length > 0) console.log(`[tkwf-contract] emit-arkts: 已清理过期生成物 ${removed.join("、")}`);
+  if (foreign.length > 0) {
+    throw new Error(`[tkwf-contract] emit-arkts：保留非本生成器生成的文件（未删除）：${foreign.join("、")}；请手工确认 --out 目录`);
+  }
+  console.log(`[tkwf-contract] ArkTS contract OK: ${names.length} files → ${outDir}`);
+}
+
+function runEmitArktsErrorCodes(args: string[]): void {
+  const opts = parseOptions("emit-arkts-error-codes", args);
+  const errorCodesPath = resolve(requireOption(opts, "error-codes"));
+  const outPath = resolve(requireOption(opts, "out"));
+  const errorCodes = readJson(errorCodesPath, "error-codes") as ErrorCodesLike;
+  const rendered = renderArktsServerErrorCodes(errorCodes);
+  const check = opts.get("check") === true;
+  writeOutput(outPath, rendered, check);
+  console.log(`[tkwf-contract] ArkTS error-codes OK${check ? " (--check)" : ""} → ${outPath}`);
+}
+
 export async function runCli(argv: string[]): Promise<void> {
   const [command, ...rest] = argv;
   if (command === "extract") {
     await runExtract(rest);
   } else if (command === "emit") {
     runEmit(rest);
+  } else if (command === "emit-arkts") {
+    runEmitArkts(rest);
+  } else if (command === "emit-arkts-error-codes") {
+    runEmitArktsErrorCodes(rest);
   } else if (command === "error-codes") {
     runErrorCodes(rest);
   } else {
-    throw new Error("用法: tkwf-contract <extract|emit|error-codes> ...");
+    throw new Error("用法: tkwf-contract <extract|emit|emit-arkts|emit-arkts-error-codes|error-codes> ...");
   }
 }
 

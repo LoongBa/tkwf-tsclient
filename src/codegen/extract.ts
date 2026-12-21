@@ -14,6 +14,8 @@ export interface IrArg {
   isNonNull: boolean;
   isList: boolean;
   listElemNonNull?: boolean;
+  /** 嵌套列表（additive，缺省省略；ArkTS emitter fatal 证据） */
+  nestedList?: true;
   defaultValue?: string;
   variableType: string;
 }
@@ -29,6 +31,8 @@ export interface IrOperation {
   returnIsNonNull: boolean;
   /** 返回列表元素是否非空（`[T!]` 的 `!`），仅 returnIsList=true 且非空时写入（S3 审核 M-2） */
   returnListElemNonNull?: boolean;
+  /** 返回类型为嵌套列表（additive，缺省省略） */
+  nestedList?: true;
   selection?: string;
   variableTypes: Record<string, string>;
   rest?: IrRest;
@@ -53,6 +57,8 @@ export interface IrField {
   isList: boolean;
   /** 列表元素是否非空（`[T!]` 的 `!`），仅 isList=true 时有效（S1 审核 MAJOR-2） */
   listElemNonNull?: boolean;
+  /** 嵌套列表（additive，缺省省略） */
+  nestedList?: true;
   isScalar: boolean;
   description?: string;
 }
@@ -61,6 +67,10 @@ export interface IrType {
   name: string;
   kind: "object" | "interface" | "input";
   fields: IrField[];
+  /** 输入类型带 `@oneOf`（additive，缺省省略） */
+  oneOf?: true;
+  /** SDL `implements`（additive，缺省省略） */
+  implements?: string[];
   description?: string;
 }
 
@@ -120,6 +130,8 @@ export interface ContractIR {
   doc?: CodegenDocConfig;
   /** 暴露状态清单（消费方 config.exposureStatus；供文档缺口表使用） */
   exposureStatus?: Record<string, IrExposureStatus>;
+  /** SDL union 类型名（additive，无 union 时省略；ArkTS emitter fatal 证据） */
+  unions?: string[];
   operations: IrOperation[];
   types: IrType[];
   enums: IrEnum[];
@@ -308,10 +320,16 @@ function buildQueryableEntities(
       if (family) fields.push({ name: f.name, gqlType: f.gqlType, operatorFamily: family });
     }
     if (fields.length === 0) continue;
-    const connectionOp = parsed.operations.find(
+    const connectionOps = parsed.operations.filter(
       (op) => op.kind === "query" && op.returnType === `${entityName}Connection`,
     );
-    const resolverField = connectionOp?.name;
+    // P7 (R2 C-R2-1): 多候选不得 find-first 依赖声明顺序；全部列出 fail-loud。
+    if (connectionOps.length > 1) {
+      throw new Error(
+        `[tkwf-contract] 可查询实体 '${entityName}' 存在多个返回 ${entityName}Connection 的 Query 操作（${connectionOps.map((op) => op.name).join(", ")}）→ 无法唯一确定 resolverField，fail-loud。`,
+      );
+    }
+    const resolverField = connectionOps[0]?.name;
     // P7: resolverField 必须由 schema 连接字段权威给出（不猜 deriveResolverField 启发式）
     if (!resolverField) {
       throw new Error(
@@ -526,6 +544,7 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
       isNonNull: a.isNonNull,
       isList: a.isList,
       ...(a.listElemNonNull ? { listElemNonNull: true } : {}),
+      ...(a.nestedList ? { nestedList: true as const } : {}),
       ...(a.defaultValue !== undefined ? { defaultValue: a.defaultValue } : {}),
       variableType: argVariableType(a),
     }));
@@ -565,6 +584,7 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
       returnIsList: op.returnIsList,
       returnIsNonNull: op.returnIsNonNull,
       ...(op.returnIsList && op.returnListElemNonNull ? { returnListElemNonNull: true } : {}),
+      ...(op.nestedList ? { nestedList: true as const } : {}),
       ...(selectionMap.get(op.name) ? { selection: selectionMap.get(op.name) } : {}),
       variableTypes,
       ...(rest ? { rest } : {}),
@@ -583,9 +603,12 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
         isNonNull: f.isNonNull,
         isList: f.isList,
         ...(f.listElemNonNull ? { listElemNonNull: true } : {}),
+        ...(f.nestedList ? { nestedList: true as const } : {}),
         isScalar: f.isScalar,
         ...(f.description ? { description: f.description } : {}),
       })),
+      ...(t.oneOf ? { oneOf: true as const } : {}),
+      ...(t.implements && t.implements.length > 0 ? { implements: t.implements } : {}),
       ...(t.description ? { description: t.description } : {}),
     }));
   const enums: IrEnum[] = parsed.types
@@ -640,6 +663,7 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
     ...(scalars ? { scalars } : {}),
     ...(doc ? { doc } : {}),
     ...(exposureStatus ? { exposureStatus } : {}),
+    ...(parsed.unions && parsed.unions.length > 0 ? { unions: parsed.unions } : {}),
     operations,
     types,
     enums,
