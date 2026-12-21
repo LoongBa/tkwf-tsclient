@@ -1,6 +1,9 @@
 // v4.10.169 (ADR150 / S1): 共享契约抽取器——schema + api-contract + error-codes + config → contract.ir.json
 // 唯一允许解析 schema / 推导分组、selection、variableTypes、queryableEntities 的位置（P2）。
 import {
+  CLIENT_ONLY_ERROR_CODES,
+} from "../domain-client-error.js";
+import {
   parseGraphQLSchema,
   type ParsedSchema,
   type ParsedType,
@@ -617,8 +620,27 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
 
   const queryableEntities = buildQueryableEntities(parsed, typesByName, enumNames);
 
-  const errorCodeList: IrErrorCode[] = errorCodes.codes.map((c) => {
+  const seenSourceNames = new Set<string>();
+  const seenSourceCodes = new Set<string>();
+  const errorCodeList: IrErrorCode[] = errorCodes.codes.map((c, index) => {
     if (!c.name || !c.code) throw new Error("[tkwf-contract] error-codes 条目缺少 name/code。");
+    if (seenSourceNames.has(c.name)) {
+      throw new Error(
+        `[tkwf-contract] error-codes.codes[${index}] 源错误码 name "${c.name}" 重复 → fail-loud。`,
+      );
+    }
+    if (seenSourceCodes.has(c.code)) {
+      throw new Error(
+        `[tkwf-contract] error-codes.codes[${index}] 源错误码 code "${c.code}" 重复 → fail-loud。`,
+      );
+    }
+    seenSourceNames.add(c.name);
+    seenSourceCodes.add(c.code);
+    if (c.category === "consumer") {
+      throw new Error(
+        `[tkwf-contract] error-codes 条目 "${c.code}" 使用保留 category "consumer"（仅 config.errorCodes 可声明消费方开放码）→ fail-loud。`,
+      );
+    }
     return {
       name: c.name,
       code: c.code,
@@ -628,17 +650,45 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
       ...(c.clientOnly === true ? { clientOnly: true } : {}),
     };
   });
-  for (const extra of config.errorCodes ?? []) {
-    if (typeof extra !== "string" || !extra.trim()) continue;
-    if (!errorCodeList.some((c) => c.code === extra)) {
-      errorCodeList.push({
-        name: extra,
-        code: extra,
-        category: "consumer",
-        description: "消费方显式声明的开放业务码",
-        defaultHandling: "showMessage",
-      });
+  const extraErrorCodes = config.errorCodes;
+  if (extraErrorCodes !== undefined && !Array.isArray(extraErrorCodes)) {
+    throw new Error("[tkwf-contract] config.errorCodes 必须为字符串数组 → fail-loud。");
+  }
+  const canonicalCodes = new Set<string>([
+    ...errorCodeList.map((c) => c.code),
+    ...CLIENT_ONLY_ERROR_CODES,
+  ]);
+  const seenConsumerCodes = new Set<string>();
+  const consumerCodePattern = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/;
+  for (let i = 0; i < (extraErrorCodes?.length ?? 0); i++) {
+    const raw = extraErrorCodes![i];
+    if (typeof raw !== "string" || raw.trim().length === 0) {
+      throw new Error(
+        `[tkwf-contract] config.errorCodes[${i}] 必须为非空字符串（实际：${JSON.stringify(raw)}）→ fail-loud。`,
+      );
     }
+    const code = raw.trim();
+    if (code.length > 128 || !consumerCodePattern.test(code)) {
+      throw new Error(
+        `[tkwf-contract] config.errorCodes[${i}] "${code}" 非法（须 SCREAMING_SNAKE_CASE 且长度 ≤128）→ fail-loud。`,
+      );
+    }
+    if (seenConsumerCodes.has(code)) {
+      throw new Error(`[tkwf-contract] config.errorCodes 存在重复开放码 "${code}" → fail-loud。`);
+    }
+    if (canonicalCodes.has(code)) {
+      throw new Error(
+        `[tkwf-contract] config.errorCodes "${code}" 与框架/客户端规范错误码冲突（开放业务码不得复用系统码）→ fail-loud。`,
+      );
+    }
+    seenConsumerCodes.add(code);
+    errorCodeList.push({
+      name: code,
+      code,
+      category: "consumer",
+      description: "消费方显式声明的开放业务码",
+      defaultHandling: "showMessage",
+    });
   }
 
   const schemaHash = "sha256:" + await sha256Hex(schemaText);

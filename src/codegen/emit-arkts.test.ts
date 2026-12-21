@@ -1,5 +1,6 @@
 // v4.10.170 (ADR154): ArkTS emitter / error-codes emitter / CLI tests.
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -568,6 +569,83 @@ describe("ArkTS emitter (shared IR -> 9 contract files)", () => {
         { name: "x", gqlType: "String", isNonNull: true, isList: false, variableType: "String!" },
       ];
     }), ["PingArgs"]);
+  });
+
+  it("renders TkwfContractErrorCodes only when config.errorCodes present, ASCII sorted, and fails loud on invalid/collision/reserved", () => {
+    const withCodes = (codes: string[]): ContractIR => {
+      const ir = baseIr();
+      ir.errorCodes = codes.map((code) => ({
+        name: code,
+        code,
+        category: "consumer",
+        description: "open business code",
+        defaultHandling: "showMessage",
+      }));
+      return ir;
+    };
+    const out = renderArktsContract(withCodes(["ROLE_DENIED", "ACCOUNT_FROZEN"]));
+    const manifest = out["manifest.ets"];
+    expect(manifest).toContain("/** Consumer-declared open business error codes (config.errorCodes). */");
+    expect(manifest).toContain("export class TkwfContractErrorCodes {");
+    expect(manifest).toContain("  static readonly accountFrozen: string = 'ACCOUNT_FROZEN';");
+    expect(manifest).toContain("  static readonly roleDenied: string = 'ROLE_DENIED';");
+    expect(manifest).toContain("  static readonly all: Array<string> = [\n    'ACCOUNT_FROZEN',\n    'ROLE_DENIED',\n  ];");
+    expect(out["Index.ets"]).toContain("export { TkwfContractManifest, TkwfContractErrorCodes } from './manifest';");
+    expect(renderArktsContract(withCodes(["ACCOUNT_FROZEN", "ROLE_DENIED"]))).toEqual(out);
+
+    const baseOut = renderArktsContract(baseIr());
+    expect(baseOut["manifest.ets"]).not.toContain("TkwfContractErrorCodes");
+    expect(baseOut["Index.ets"]).toContain("export { TkwfContractManifest } from './manifest';");
+
+    const bads: Array<[string[], RegExp]> = [
+      [["ROLE-DENIED"], /SCREAMING_SNAKE_CASE/],
+      [["ROLE_DENIED", "ROLE_DENIED"], /重复/],
+      [["A1", "A_1"], /派生成员名冲突/],
+      [["CLASS"], /保留字或固定成员/],
+      [["ALL"], /保留字或固定成员/],
+      [["CONSTRUCTOR"], /保留字或固定成员/],
+      [["PROTOTYPE"], /保留字或固定成员/],
+      [["NAME"], /保留字或固定成员/],
+      [["LENGTH"], /保留字或固定成员/],
+      [["CALLER"], /保留字或固定成员/],
+      [["ARGUMENTS"], /保留字或固定成员/],
+      [["TO_STRING"], /保留字或固定成员/],
+      [["VALUE_OF"], /保留字或固定成员/],
+      [["APPLY"], /保留字或固定成员/],
+      [["BIND"], /保留字或固定成员/],
+      [["CALL"], /保留字或固定成员/],
+      [["HAS_OWN_PROPERTY"], /保留字或固定成员/],
+      [["SERVER_CODE_MAP"], /保留字或固定成员/],
+    ];
+    for (const [codes, pattern] of bads) {
+      expect(() => renderArktsContract(withCodes(codes))).toThrow(ArktsEmitError);
+      expect(() => renderArktsContract(withCodes(codes))).toThrow(pattern);
+    }
+
+    // Consumer-code branch must be compilable: strict TS validation of the generated manifest.
+    const tmp = mkdtempSync(join(tmpdir(), "tkwf-arkts-open-codes-"));
+    try {
+      const manifestPath = join(tmp, "manifest.ts");
+      writeFileSync(manifestPath, manifest, "utf8");
+      const tscBin = fileURLToPath(new URL("../../node_modules/typescript/bin/tsc", import.meta.url));
+      const result = spawnSync(
+        process.execPath,
+        [tscBin, "--ignoreConfig", "--noEmit", "--strict", "--skipLibCheck", "--target", "ES2022", manifestPath],
+        { encoding: "utf8" },
+      );
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+
+    const topCollision = withCodes(["ROLE_DENIED"]);
+    topCollision.types.push({
+      name: "TkwfContractErrorCodes",
+      kind: "object",
+      fields: [{ name: "id", gqlType: "String", isNonNull: true, isList: false, isScalar: true }],
+    });
+    topCollision.operations[0].returnType = "TkwfContractErrorCodes";
+    expect(() => renderArktsContract(topCollision)).toThrow(/TkwfContractErrorCodes/);
   });
 
   it("uses executable SDK export name fixture for constants anti-drift", () => {

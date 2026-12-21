@@ -252,18 +252,27 @@ export abstract class BaseHttpTransport implements Transport {
   }
 
   /**
-   * v4.10.169 (ADR152 G17):
-   * - 429（RATE_LIMITED）永不自动重试；
-   * - query 可重试（受 retryOn 约束）；
-   * - mutation 默认不重试，仅当 retryMutations=true 且 ctx.variables 携带非空字符串
-   *   `idempotencyKey` / `idempotency_key`（服务端 [IdempotentFilter] 幂等键参数）时才重试。
+   * v4.10.169 (ADR152 G17) / v4.10.172 (ADR157 unified exclusions):
+   * - unified exclusion set (takes precedence over explicit retryOn):
+   *   RATE_LIMITED / INVALID_ARGUMENT / CANCELLED / TIMEOUT never auto-retry;
+   * - query retries per retryOn;
+   * - mutation does not retry by default; only when retryMutations=true and
+   *   ctx.variables carries a non-empty string `idempotencyKey` / `idempotency_key`
+   *   (server [IdempotentFilter] idempotency key argument).
    */
   static isOperationRetryable(
     err: DomainClientError,
     ctx: RequestContext,
     retryMutations: boolean,
   ): boolean {
-    if (err.code === "RATE_LIMITED") return false;
+    // Unified exclusion set (v4.10.172): deterministic failures / cancellation /
+    // exhausted timeout budget never retry, even if explicitly listed in retryOn.
+    if (
+      err.code === "RATE_LIMITED" ||
+      err.code === "INVALID_ARGUMENT" ||
+      err.code === "CANCELLED" ||
+      err.code === "TIMEOUT"
+    ) return false;
     if (ctx.type === "query") return true;
     if (!retryMutations) return false;
     const vars = ctx.variables ?? {};

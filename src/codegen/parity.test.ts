@@ -4,6 +4,7 @@
 // 比较项：操作集合（Query/Mutation）、operationSelection、per-operation 方法签名、QueryBuilder 默认字段。
 // 差异仅允许新增 export（新产物额外导出 operationKinds / operationVariableTypes / contractHash 等）；
 // 服务分组变化（G16 权威 controller）与旧生成器输入列表字段 bug 修正不计入行为对比。
+import { createHash } from "node:crypto";
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -178,6 +179,15 @@ describe("S1.4 parity guardrail (legacy ts-client.g.ts vs IR output)", () => {
     expect(ts).toContain("export const operationKinds:");
     expect(ts).toContain("export const operationVariableTypes:");
     expect(ts).toContain("// contractHash: sha256:");
+  });
+
+  it("keeps no-open-codes output byte-identical (frozen SHA-256 baseline, v4.10.172)", async () => {
+    const { ir, ts } = await buildModernTs();
+    expect(ir.errorCodes.filter((entry) => entry.category === "consumer")).toEqual([]);
+    expect(ts).not.toContain("ContractErrorCodes");
+    expect(Buffer.byteLength(ts, "utf8")).toBe(8221);
+    expect(createHash("sha256").update(ts, "utf8").digest("hex"))
+      .toBe("f31e7cdd45878455bd2cdb28caa2a6ec0abc213c8015074c7809cc5d116928f4");
   });
 
   it("guardrail can go red (detects selection / method signature / query builder drift)", async () => {

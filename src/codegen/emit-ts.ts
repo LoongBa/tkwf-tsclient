@@ -349,6 +349,65 @@ function formatArgValue(a: IrOperation["args"][number]): string {
   return a.variableType;
 }
 
+const CONSUMER_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/;
+
+function consumerPascalName(code: string): string {
+  return code
+    .split("_")
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+    .join("");
+}
+
+interface ConsumerErrorCodeEntry {
+  name: string;
+  code: string;
+}
+
+function collectConsumerErrorCodes(
+  ir: ContractIR,
+  topLevelSymbols: Set<string>,
+): ConsumerErrorCodeEntry[] {
+  const raw = (ir.errorCodes ?? []).filter((entry) => entry.category === "consumer");
+  if (raw.length === 0) return [];
+  if (topLevelSymbols.has("ContractErrorCodes")) {
+    throw new Error(
+      '[tkwf-contract] 领域类型/生成符号已含 "ContractErrorCodes"，与开放错误码常量冲突（config.errorCodes）→ fail-loud。',
+    );
+  }
+  const sorted = raw
+    .slice()
+    .sort((a, b) => compareText(a.code, b.code));
+  const seenCodes = new Set<string>();
+  const seenNames = new Map<string, string>();
+  const out: ConsumerErrorCodeEntry[] = [];
+  for (const entry of sorted) {
+    const code = entry.code;
+    if (
+      typeof code !== "string" ||
+      code.length > 128 ||
+      !CONSUMER_ERROR_CODE_PATTERN.test(code)
+    ) {
+      throw new Error(
+        `[tkwf-contract] IR 开放错误码 "${String(code)}" 非法（须 SCREAMING_SNAKE_CASE 且长度 ≤128）→ fail-loud。`,
+      );
+    }
+    if (seenCodes.has(code)) {
+      throw new Error(`[tkwf-contract] IR 开放错误码存在重复 "${code}" → fail-loud。`);
+    }
+    seenCodes.add(code);
+    const name = consumerPascalName(code);
+    const previous = seenNames.get(name);
+    if (previous !== undefined) {
+      throw new Error(
+        `[tkwf-contract] 开放错误码 "${previous}" 与 "${code}" 派生标识符冲突（${name}）→ fail-loud。`,
+      );
+    }
+    seenNames.set(name, code);
+    out.push({ name, code });
+  }
+  return out;
+}
+
 /** 渲染 ts-client.g.ts（确定性，无时间戳；头部写复合 contractHash）。 */
 export function renderTsClient(ir: ContractIR): string {
   assertIrForEmit(ir);
@@ -449,6 +508,25 @@ export function renderTsClient(ir: ContractIR): string {
   }
   const serviceNames = [...serviceMap.keys()].sort(compareText);
 
+  // Consumer open business error codes (only emitted when declared in config.errorCodes).
+  const topLevelSymbols = new Set<string>([
+    "Query",
+    "Mutation",
+    "operationSelection",
+    "operationKinds",
+    "operationVariableTypes",
+  ]);
+  for (const iface of generatedInterfaces) topLevelSymbols.add(iface.typeName);
+  for (const iface of argInterfaces) topLevelSymbols.add(iface.argTypeName);
+  for (const serviceName of serviceNames) topLevelSymbols.add(`${serviceName}Service`);
+  for (const entity of ir.queryableEntities) {
+    topLevelSymbols.add(`${entity.name}Fields`);
+    topLevelSymbols.add(`${entity.name}SelectFields`);
+    topLevelSymbols.add(`${entity.name}OrderByFields`);
+    topLevelSymbols.add(`${entity.name}QueryBuilder`);
+  }
+  const consumerErrorCodes = collectConsumerErrorCodes(ir, topLevelSymbols);
+
   lines.push("// ===== Service Typed Interfaces =====");
   for (const serviceName of serviceNames) {
     lines.push(`export interface ${serviceName}Service {`);
@@ -471,6 +549,20 @@ export function renderTsClient(ir: ContractIR): string {
       lines.push(`  ${op.field}(args?: ${argsType}): ChainablePromise<${retTypeTs}>;`);
     }
     lines.push("}");
+    lines.push("");
+  }
+
+  if (consumerErrorCodes.length > 0) {
+    lines.push("// ===== Consumer Open Business Error Codes (config.errorCodes) =====");
+    lines.push("export const ContractErrorCodes: Readonly<{");
+    for (const entry of consumerErrorCodes) {
+      lines.push(`  ${entry.name}: string;`);
+    }
+    lines.push("}> = {");
+    for (const entry of consumerErrorCodes) {
+      lines.push(`  ${entry.name}: ${JSON.stringify(entry.code)},`);
+    }
+    lines.push("};");
     lines.push("");
   }
 

@@ -404,6 +404,8 @@ Tkwf.configure("default", {
 - `tkwf-contract emit-arkts --ir .TKWF/{域}/contract.ir.json --out <dir> [--check]`（共享 IR → ArkTS 契约 9 文件：`enums/models/inputs/operations/services/query_builders/api/manifest/Index.ets`；目录逐字节门禁 + 只清带本生成器 marker 过期文件；不读 `--config`）；
 - `tkwf-contract emit-arkts-error-codes --error-codes contracts/error-codes.json --out <file> [--check]`（ArkTS `TkwfServerErrorCodes` 生成，`clientOnly` 不进 `serverCodeMap`）。
 
+**消费方开放业务码（v4.10.172）**：`tkwf-codegen.json` 的 `errorCodes` 声明须为 `SCREAMING_SNAKE_CASE`（长度 ≤128、唯一，且不得与框架 16 码或客户端规范码 `AUTH_EXPIRED/SERVER_ERROR/TIMEOUT/CANCELLED/RATE_LIMITED/UNKNOWN/INVALID_ARGUMENT/EXTERNAL_LOGIN_FAILED/JWT_SESSION_INVALID` 冲突）；非字符串/空白/非法/重复/冲突由 `extract` fail-loud，源 `error-codes.json` 内部 `name`/`code` 重复亦在 `extract` fail-loud。声明非空时 `emit` 在 `ts-client.g.ts` 输出 `ContractErrorCodes`（PascalCase 属性、code ASCII 升序、值类型 `string`，如 `ContractErrorCodes.RoleDenied`）；派生名冲突/顶层符号冲突 fail-loud；未声明时不输出（parity 测试以 SHA-256 冻结基线锁定既有产物字节不变）。`cross-sdk-vectors.json` 自 v4.10.172 为 `fixtureVersion: 2`（新增 `events`/`retry` 向量，三端字节一致）。
+
 消费端 `scripts/gen-ts-client.ts` 应是薄封装；`operationKinds` 等直接从 `ts-client.g.ts` 导入展开，不再手写派生。旧 `src/codegen` 深链与 `graphql-api-doc.ts` 已移除。
 
 **GraphQL 变量类型声明（`variableTypesMap`，V1.0.10）：**
@@ -782,9 +784,10 @@ const host = DomainHostClient.init("my-app", {
 });
 ```
 
-- 429（`RATE_LIMITED`）**永不自动重试**（即使加入 `retryOn` 也不会重试）。
+- 429（`RATE_LIMITED`）**永不自动重试**（即使加入 `retryOn` 也不会重试）。v4.10.172 起统一排除集为 `RATE_LIMITED` / `INVALID_ARGUMENT` / `CANCELLED` / `TIMEOUT`，该判定**优先于显式 `retryOn`**。
 - 退避等待可被 `AbortSignal` 取消。
 - `DomainClientError` 新增 `translationKey`/`messageArgs`/`traceId`/`httpStatus`/`details`；`TkwfConfig` 支持 `storageKey`（与场景名解耦）、`onAuthRequired`/`onAuthFailed`/`onServiceError`、`tenantId`/`tenantIdProvider`。
+- `randomCodeVerifier()` 采用拒绝采样（`unbiasedLimit = 198`，v4.10.172），消除模偏差且保持 43 位 RFC 7636 unreserved 字符集；空事件名 `emit` 为 no-op（与 Dart/ArkTS 一致）。
 
 ## RPC 缓存（V1.0.9，可选）
 
@@ -873,7 +876,7 @@ The "@tanstack/query-core" package is required for the RPC cache. Install it: np
 
 ```bash
 npm run build  # 编译 dist/（含 tkwf-contract CLI）
-npm test       # 运行测试（22 test files / 503 tests）
+npm test       # 运行测试（23 test files / 533 tests）
 npm run test   # vitest
 ```
 

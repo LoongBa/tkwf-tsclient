@@ -104,5 +104,11 @@ describe("S2b behavior alignment (v4.10.169 / ADR152 G17/G18)", () => {
     expect(BaseHttpTransport.isOperationRetryable(net, { ...ctx, variables: { idempotencyKey: "k" } }, true)).toBe(true);
     expect(BaseHttpTransport.isOperationRetryable(net, { ...ctx, type: "query" }, true)).toBe(true);
     expect(BaseHttpTransport.isOperationRetryable(new DomainClientError("429", "RATE_LIMITED"), { ...ctx, type: "query" }, true)).toBe(false);
+    // Unified exclusions (v4.10.172): deterministic/cancel/timeout never retry.
+    for (const code of ["INVALID_ARGUMENT", "CANCELLED", "TIMEOUT"] as const) {
+      expect(
+        BaseHttpTransport.isOperationRetryable(new DomainClientError(code, code), { ...ctx, type: "query" }, true),
+      ).toBe(false);
+    }
   });
 });

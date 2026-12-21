@@ -8,6 +8,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 import { DomainClientError, toErrorCode } from "./domain-client-error";
 import { GraphQLTransport, type Transport } from "./transport";
+import { BaseHttpTransport } from "./base-http-transport";
+import { parseRpcEventEnvelope, TkwfEventBus, type RpcEventData } from "./event";
 import {
   QueryBuilderBase,
   createQueryBuilder,
@@ -58,6 +60,14 @@ const fixturePath = fileURLToPath(
 
 const vectors = JSON.parse(readFileSync(fixturePath, "utf8")) as Record<string, any>;
 
+// ── Fixture version ──────────────────────────────────────────────────────
+
+describe("cross-sdk fixture: version", () => {
+  it("fixtureVersion is 2", () => {
+    expect(vectors.fixtureVersion).toBe(2);
+  });
+});
+
 // ── Error mapping vectors ──────────────────────────────────────────────────
 
 describe("cross-sdk fixture: errorMappings", () => {
@@ -70,6 +80,84 @@ describe("cross-sdk fixture: errorMappings", () => {
           (vector.responseBody ?? undefined) as string | undefined,
         ),
       ).toBe(vector.expected);
+    });
+  }
+});
+
+// ── RPC events vectors ───────────────────────────────────────────────────
+
+function eventSnapshot(event: RpcEventData): Record<string, unknown> {
+  const snapshot: Record<string, unknown> = {
+    name: event.name,
+    type: event.type,
+    data: event.data,
+    timestamp: event.timestamp,
+  };
+  if (event.triggeredBy !== undefined) snapshot.triggeredBy = event.triggeredBy;
+  if (event.correlationId !== undefined) snapshot.correlationId = event.correlationId;
+  return snapshot;
+}
+
+describe("cross-sdk fixture: events", () => {
+  const events = vectors.events as Record<string, any>;
+
+  for (const vector of events.parseCases as Array<Record<string, any>>) {
+    it(vector.name as string, () => {
+      const parsed = parseRpcEventEnvelope(vector.raw);
+      expect(parsed.map(eventSnapshot)).toEqual(vector.expected);
+    });
+  }
+
+  for (const vector of events.busCases as Array<Record<string, any>>) {
+    it(vector.name as string, () => {
+      const parsed = parseRpcEventEnvelope({ events: vector.events });
+      const bus = new TkwfEventBus();
+      let throwingCalls = 0;
+      let recordingCalls = 0;
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        const throwHandler = (): void => {
+          throwingCalls += 1;
+          throw new Error("expected handler failure");
+        };
+        const recordHandler = (): void => {
+          recordingCalls += 1;
+        };
+        const unsubscribeThrowing = bus.on(vector.eventName as string, throwHandler);
+        const unsubscribeRecording = bus.on(vector.eventName as string, recordHandler);
+        for (const event of parsed) bus.emit(event);
+        expect({ throwingCalls, recordingCalls }).toEqual({
+          throwingCalls: vector.expectedThrowingCalls,
+          recordingCalls: vector.expectedRecordingCalls,
+        });
+        unsubscribeThrowing();
+        unsubscribeRecording();
+        for (const event of parsed) bus.emit(event);
+        expect({ throwingCalls, recordingCalls }).toEqual({
+          throwingCalls: vector.expectedThrowingCalls,
+          recordingCalls: vector.expectedRecordingCalls,
+        });
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+  }
+});
+
+// ── Retry decision vectors ────────────────────────────────────────────────
+
+describe("cross-sdk fixture: retry", () => {
+  for (const vector of vectors.retry as Array<Record<string, any>>) {
+    it(vector.name as string, () => {
+      const error = new DomainClientError("fixture", vector.code as string);
+      const ctx = {
+        field: "fixture",
+        type: vector.kind as "query" | "mutation",
+        variables: (vector.variables ?? undefined) as Record<string, unknown> | undefined,
+        timestamp: "",
+      };
+      expect(BaseHttpTransport.isOperationRetryable(error, ctx, vector.retryMutations as boolean))
+        .toBe(vector.expected as boolean);
     });
   }
 });

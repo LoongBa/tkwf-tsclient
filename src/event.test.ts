@@ -202,6 +202,12 @@ describe("TkwfEventBus", () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
+  it("空事件名 emit 为 no-op（即使订阅了空字符串也不派发；与 Dart/ArkTS 一致）", () => {
+    bus.on("", handler);
+    bus.emit(makeEvent(""));
+    expect(handler).not.toHaveBeenCalled();
+  });
+
   it("on 返回取消订阅函数，调用后 emit 不再派发该 handler", () => {
     const unsubscribe = bus.on("E", handler);
     unsubscribe();

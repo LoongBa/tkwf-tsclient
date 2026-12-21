@@ -1,21 +1,26 @@
 import {
   SERVER_CODE_MAP as GeneratedServerCodeMap,
   type ErrorCode as ServerErrorCode,
-} from "./generated/error-codes";
+} from "./generated/error-codes.js";
+
+/** Client-only canonical error codes (single source for ErrorCode union + extract conflict checks). */
+export const CLIENT_ONLY_ERROR_CODES = [
+  "AUTH_EXPIRED",
+  "SERVER_ERROR",
+  "TIMEOUT",
+  "CANCELLED",
+  "RATE_LIMITED", // shared semantics with server code RATE_LIMITED (deduped by union)
+  "UNKNOWN",
+  // V1.0.12: 外部 IdP 登录（JWT 会话）客户端码
+  "INVALID_ARGUMENT",
+  "EXTERNAL_LOGIN_FAILED",
+  "JWT_SESSION_INVALID",
+] as const;
+
+export type ClientOnlyErrorCode = (typeof CLIENT_ONLY_ERROR_CODES)[number];
 
 /** Client-side error codes (includes server codes + client-only codes) */
-export type ErrorCode =
-  | ServerErrorCode
-  | "AUTH_EXPIRED"
-  | "SERVER_ERROR"
-  | "TIMEOUT"
-  | "CANCELLED"
-  | "RATE_LIMITED"
-  | "UNKNOWN"
-  // V1.0.12: 外部 IdP 登录（JWT 会话）客户端码 —— 与既有客户端独有码同位（非生成物）
-  | "INVALID_ARGUMENT"
-  | "EXTERNAL_LOGIN_FAILED"
-  | "JWT_SESSION_INVALID";
+export type ErrorCode = ServerErrorCode | ClientOnlyErrorCode;
 
 /** 错误信封附加字段（v4.10.169 / ADR152 G5：GraphQL extensions / REST ProblemDetails 双通道解析） */
 export interface DomainClientErrorMeta {

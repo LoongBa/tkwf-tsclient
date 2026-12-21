@@ -87,10 +87,18 @@ export function randomSalt(): string {
 export function randomCodeVerifier(): string {
   const unreserved =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
-  const bytes = crypto.getRandomValues(new Uint8Array(43));
+  const alphabetSize = unreserved.length;
+  // Rejection sampling: 256 is not a multiple of 66; discard bytes >= 198
+  // (unbiasedLimit = 256 - 256 % alphabetSize) to avoid modulo bias.
+  const unbiasedLimit = 256 - (256 % alphabetSize);
   let out = "";
-  for (let i = 0; i < bytes.length; i++) {
-    out += unreserved[bytes[i] % unreserved.length];
+  while (out.length < 43) {
+    const bytes = crypto.getRandomValues(new Uint8Array(43));
+    for (let i = 0; i < bytes.length && out.length < 43; i++) {
+      if (bytes[i] < unbiasedLimit) {
+        out += unreserved[bytes[i] % alphabetSize];
+      }
+    }
   }
   return out;
 }

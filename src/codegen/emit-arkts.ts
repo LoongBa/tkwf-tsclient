@@ -408,7 +408,9 @@ const MODEL_MEMBER_RESERVED = new Set([
 const INPUT_MEMBER_RESERVED = new Set([...ARKTS_RESERVED_WORDS, "constructor"]);
 const API_MEMBER_RESERVED = new Set([...ARKTS_RESERVED_WORDS, "context", "fromHost", "constructor"]);
 const ERROR_CODE_MEMBER_RESERVED = new Set([
-  ...ARKTS_RESERVED_WORDS, "all", "serverCodeMap", "constructor", "toString",
+  ...ARKTS_RESERVED_WORDS,
+  "all", "serverCodeMap", "constructor", "prototype", "name", "length", "caller", "arguments",
+  "toString", "valueOf", "apply", "bind", "call", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString",
 ]);
 
 function uniqueMember(base: string, reserved: Set<string>, used: Set<string>, ownerName?: string): string {
@@ -1970,6 +1972,101 @@ function apiQueryMethodName(plan: Plan, ep: EntityPlan): string {
   return `${lowerFirst(ep.entityGenerated)}Query`;
 }
 
+const CONSUMER_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/;
+
+interface ConsumerErrorCodeEntry {
+  name: string;
+  code: string;
+}
+
+function consumerLowerCamelName(code: string): string {
+  const parts = code.split("_").map((part) => part.toLowerCase());
+  return parts
+    .map((part, index) =>
+      index === 0 ? part : part.charAt(0).toUpperCase() + part.slice(1),
+    )
+    .join("");
+}
+
+function collectConsumerErrorCodes(plan: Plan): ConsumerErrorCodeEntry[] {
+  const raw = plan.ir.errorCodes.filter((entry) => entry.category === "consumer");
+  if (raw.length === 0) return [];
+  const ctx: ErrCtx = { domain: plan.ir.domain };
+  const topLevel = new Set<string>([
+    "TkwfOperations",
+    "TkwfContractManifest",
+  ]);
+  for (const list of [plan.modelTypes, plan.inputTypes, plan.enumTypes]) {
+    for (const sym of list) {
+      topLevel.add(sym.generated);
+      if (sym.kind === "enum") {
+        const helper = enumHelper(plan, sym.original);
+        topLevel.add(helper.fromWire);
+        topLevel.add(helper.toWire);
+      }
+    }
+  }
+  for (const op of plan.operations) {
+    if (op.argsInterfaceName) topLevel.add(op.argsInterfaceName);
+  }
+  for (const svc of plan.services) topLevel.add(svc.className);
+  for (const ep of plan.entities) {
+    topLevel.add(ep.fieldsClass);
+    topLevel.add(ep.selectClass);
+    topLevel.add(ep.builderClass);
+  }
+  topLevel.add(plan.aggregateClassName);
+  if (topLevel.has("TkwfContractErrorCodes")) {
+    fail(
+      ctx,
+      "生成顶层符号与开放错误码常量类名 TkwfContractErrorCodes 冲突（config.errorCodes）",
+      "class=TkwfContractErrorCodes",
+    );
+  }
+  const sorted = raw.slice().sort((a, b) => cmp(a.code, b.code));
+  const reserved = new Set<string>(ERROR_CODE_MEMBER_RESERVED);
+  const seenCodes = new Set<string>();
+  const seenNames = new Map<string, string>();
+  const out: ConsumerErrorCodeEntry[] = [];
+  for (const entry of sorted) {
+    const code = entry.code;
+    if (
+      typeof code !== "string" ||
+      code.length > 128 ||
+      !CONSUMER_ERROR_CODE_PATTERN.test(code)
+    ) {
+      fail(
+        ctx,
+        `IR 开放错误码 "${String(code)}" 非法（须 SCREAMING_SNAKE_CASE 且长度 ≤128）`,
+        `code=${JSON.stringify(code)}`,
+      );
+    }
+    if (seenCodes.has(code)) {
+      fail(ctx, `IR 开放错误码重复 "${code}"`, `code=${code}`);
+    }
+    seenCodes.add(code);
+    const name = consumerLowerCamelName(code);
+    if (reserved.has(name)) {
+      fail(
+        ctx,
+        `开放错误码 "${code}" 派生成员名 "${name}" 命中保留字或固定成员（all/serverCodeMap/Object·Function 内置成员）`,
+        `code=${code}; name=${name}`,
+      );
+    }
+    const previous = seenNames.get(name);
+    if (previous !== undefined) {
+      fail(
+        ctx,
+        `开放错误码 "${previous}" 与 "${code}" 派生成员名冲突（${name}）`,
+        `code=${code}; previous=${previous}; name=${name}`,
+      );
+    }
+    seenNames.set(name, code);
+    out.push({ name, code });
+  }
+  return out;
+}
+
 function renderManifest(plan: Plan): string {
   const ir = plan.ir;
   const lines: string[] = [];
@@ -2007,6 +2104,21 @@ function renderManifest(plan: Plan): string {
   }
   lines.push("  };");
   lines.push("}");
+  const consumerErrorCodes = collectConsumerErrorCodes(plan);
+  if (consumerErrorCodes.length > 0) {
+    lines.push("");
+    lines.push("/** Consumer-declared open business error codes (config.errorCodes). */");
+    lines.push("export class TkwfContractErrorCodes {");
+    for (const entry of consumerErrorCodes) {
+      lines.push(`  static readonly ${entry.name}: string = ${arkString(entry.code)};`);
+    }
+    lines.push("  static readonly all: Array<string> = [");
+    for (const entry of consumerErrorCodes) {
+      lines.push(`    ${arkString(entry.code)},`);
+    }
+    lines.push("  ];");
+    lines.push("}");
+  }
   const b = newBuilder();
   b.lines = lines;
   return finalizeBuilder(b, ir);
@@ -2061,7 +2173,12 @@ function renderBarrel(plan: Plan): string {
     lines.push("");
   }
   lines.push(`export { ${plan.aggregateClassName} } from './api';`);
-  lines.push("export { TkwfContractManifest } from './manifest';");
+  const consumerErrorCodes = collectConsumerErrorCodes(plan);
+  if (consumerErrorCodes.length > 0) {
+    lines.push("export { TkwfContractManifest, TkwfContractErrorCodes } from './manifest';");
+  } else {
+    lines.push("export { TkwfContractManifest } from './manifest';");
+  }
   lines.push("");
   const b = newBuilder();
   b.lines = lines;

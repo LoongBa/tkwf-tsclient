@@ -1,6 +1,6 @@
 {
-  "fixtureVersion": 1,
-  "description": "Language-neutral TKWF client SDK cross-language vectors (Dart <-> TypeScript). Both SDKs consume this exact file: Dart reads fixtures/cross-sdk-vectors.json, TS reads test-fixtures/cross-sdk/cross-sdk-vectors.json (byte-identical copy).",
+  "fixtureVersion": 2,
+  "description": "Language-neutral TKWF client SDK cross-language vectors shared byte-identically by TypeScript, Dart and ArkTS SDKs.",
   "errorMappings": [
     {
       "name": "401 no body defaults to AUTH_EXPIRED",
@@ -586,5 +586,286 @@
         }
       }
     ]
-  }
+  },
+  "events": {
+    "parseCases": [
+      {
+        "name": "valid envelope object",
+        "raw": {
+          "events": [
+            {
+              "name": "order.updated",
+              "type": "TKW.OrderUpdated",
+              "data": {
+                "id": 1,
+                "status": "PAID"
+              },
+              "timestamp": "2026-12-22T00:00:00Z",
+              "triggeredBy": "alice",
+              "correlationId": "corr-1"
+            }
+          ]
+        },
+        "expected": [
+          {
+            "name": "order.updated",
+            "type": "TKW.OrderUpdated",
+            "data": {
+              "id": 1,
+              "status": "PAID"
+            },
+            "timestamp": "2026-12-22T00:00:00Z",
+            "triggeredBy": "alice",
+            "correlationId": "corr-1"
+          }
+        ]
+      },
+      {
+        "name": "valid envelope JSON string",
+        "raw": "{\"events\":[{\"name\":\"order.created\",\"type\":\"TKW.OrderCreated\",\"data\":{\"id\":2},\"timestamp\":\"2026-12-22T00:00:01Z\"}]}",
+        "expected": [
+          {
+            "name": "order.created",
+            "type": "TKW.OrderCreated",
+            "data": {
+              "id": 2
+            },
+            "timestamp": "2026-12-22T00:00:01Z"
+          }
+        ]
+      },
+      {
+        "name": "malformed entries skipped individually and null data normalizes to empty object",
+        "raw": {
+          "events": [
+            null,
+            {
+              "name": "only-name"
+            },
+            {
+              "name": "ok",
+              "type": "T",
+              "data": null,
+              "timestamp": "t"
+            },
+            {
+              "name": "kept",
+              "type": "T2",
+              "data": [
+                1,
+                2
+              ],
+              "timestamp": "t2"
+            }
+          ]
+        },
+        "expected": [
+          {
+            "name": "ok",
+            "type": "T",
+            "data": {},
+            "timestamp": "t"
+          },
+          {
+            "name": "kept",
+            "type": "T2",
+            "data": [
+              1,
+              2
+            ],
+            "timestamp": "t2"
+          }
+        ]
+      },
+      {
+        "name": "malformed JSON string yields empty",
+        "raw": "{not json",
+        "expected": []
+      },
+      {
+        "name": "non-array events yields empty",
+        "raw": {
+          "events": "not-array"
+        },
+        "expected": []
+      },
+      {
+        "name": "missing events property yields empty",
+        "raw": {},
+        "expected": []
+      }
+    ],
+    "busCases": [
+      {
+        "name": "handler failure isolated and unsubscribe stops delivery",
+        "eventName": "order.updated",
+        "events": [
+          {
+            "name": "order.updated",
+            "type": "TKW.OrderUpdated",
+            "data": {
+              "id": 1
+            },
+            "timestamp": "t1"
+          },
+          {
+            "name": "other.event",
+            "type": "TKW.Other",
+            "data": {
+              "id": 2
+            },
+            "timestamp": "t2"
+          },
+          {
+            "name": "order.updated",
+            "type": "TKW.OrderUpdated",
+            "data": {
+              "id": 3
+            },
+            "timestamp": "t3"
+          }
+        ],
+        "expectedThrowingCalls": 2,
+        "expectedRecordingCalls": 2
+      },
+      {
+        "name": "empty event name emit is no-op",
+        "eventName": "",
+        "events": [
+          {
+            "name": "",
+            "type": "TKW.Empty",
+            "data": {},
+            "timestamp": "t1"
+          },
+          {
+            "name": "other.event",
+            "type": "TKW.Other",
+            "data": {},
+            "timestamp": "t2"
+          }
+        ],
+        "expectedThrowingCalls": 0,
+        "expectedRecordingCalls": 0
+      }
+    ]
+  },
+  "retry": [
+    {
+      "name": "query NETWORK_ERROR retryable",
+      "code": "NETWORK_ERROR",
+      "kind": "query",
+      "variables": null,
+      "retryMutations": false,
+      "expected": true
+    },
+    {
+      "name": "query SERVER_ERROR retryable",
+      "code": "SERVER_ERROR",
+      "kind": "query",
+      "variables": null,
+      "retryMutations": false,
+      "expected": true
+    },
+    {
+      "name": "query RATE_LIMITED excluded",
+      "code": "RATE_LIMITED",
+      "kind": "query",
+      "variables": null,
+      "retryMutations": false,
+      "expected": false
+    },
+    {
+      "name": "query INVALID_ARGUMENT excluded",
+      "code": "INVALID_ARGUMENT",
+      "kind": "query",
+      "variables": null,
+      "retryMutations": false,
+      "expected": false
+    },
+    {
+      "name": "query CANCELLED excluded",
+      "code": "CANCELLED",
+      "kind": "query",
+      "variables": null,
+      "retryMutations": false,
+      "expected": false
+    },
+    {
+      "name": "query TIMEOUT excluded",
+      "code": "TIMEOUT",
+      "kind": "query",
+      "variables": null,
+      "retryMutations": false,
+      "expected": false
+    },
+    {
+      "name": "mutation NETWORK_ERROR not retryable when retryMutations disabled",
+      "code": "NETWORK_ERROR",
+      "kind": "mutation",
+      "variables": {
+        "idempotencyKey": "key-1"
+      },
+      "retryMutations": false,
+      "expected": false
+    },
+    {
+      "name": "mutation NETWORK_ERROR not retryable without idempotency key",
+      "code": "NETWORK_ERROR",
+      "kind": "mutation",
+      "variables": null,
+      "retryMutations": true,
+      "expected": false
+    },
+    {
+      "name": "mutation NETWORK_ERROR not retryable with blank idempotency key",
+      "code": "NETWORK_ERROR",
+      "kind": "mutation",
+      "variables": {
+        "idempotencyKey": "   "
+      },
+      "retryMutations": true,
+      "expected": false
+    },
+    {
+      "name": "mutation NETWORK_ERROR retryable with idempotencyKey",
+      "code": "NETWORK_ERROR",
+      "kind": "mutation",
+      "variables": {
+        "idempotencyKey": "key-1"
+      },
+      "retryMutations": true,
+      "expected": true
+    },
+    {
+      "name": "mutation SERVER_ERROR retryable with idempotency_key",
+      "code": "SERVER_ERROR",
+      "kind": "mutation",
+      "variables": {
+        "idempotency_key": "key-2"
+      },
+      "retryMutations": true,
+      "expected": true
+    },
+    {
+      "name": "mutation RATE_LIMITED excluded even with key",
+      "code": "RATE_LIMITED",
+      "kind": "mutation",
+      "variables": {
+        "idempotencyKey": "key-1"
+      },
+      "retryMutations": true,
+      "expected": false
+    },
+    {
+      "name": "mutation TIMEOUT excluded even with key",
+      "code": "TIMEOUT",
+      "kind": "mutation",
+      "variables": {
+        "idempotencyKey": "key-1"
+      },
+      "retryMutations": true,
+      "expected": false
+    }
+  ]
 }

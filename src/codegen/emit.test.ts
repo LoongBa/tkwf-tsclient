@@ -163,6 +163,64 @@ describe("S1.3 TS client emitter (IR only)", () => {
     expect(() => renderTsClient(noResolver)).toThrow(/resolverField/);
   });
 
+  it("renders ContractErrorCodes for config.errorCodes only (ASCII sorted; absent when empty) and fails loud on collisions", async () => {
+    const fixtureConfig = JSON.parse(readFileSync(fixture("tkwf-codegen.json"), "utf8"));
+    const extractWith = (codes?: string[]) =>
+      extractContractIR({
+        schemaText: readFileSync(fixture("schema.graphql"), "utf8"),
+        apiContract: JSON.parse(readFileSync(fixture("api-contract.json"), "utf8")),
+        errorCodes: JSON.parse(readFileSync(fixture("error-codes.json"), "utf8")),
+        config: { ...fixtureConfig, ...(codes ? { errorCodes: codes } : {}) },
+      });
+
+    const ir = await extractWith(["ROLE_DENIED", "ACCOUNT_FROZEN"]);
+    const ts = renderTsClient(ir);
+    expect(ts).toContain("// ===== Consumer Open Business Error Codes (config.errorCodes) =====");
+    expect(ts).toContain("export const ContractErrorCodes: Readonly<{");
+    const blockStart = ts.indexOf("export const ContractErrorCodes: Readonly<{");
+    const blockEnd = ts.indexOf("};", blockStart);
+    const block = ts.slice(blockStart, blockEnd + 2);
+    expect(block).toBe(
+      [
+        "export const ContractErrorCodes: Readonly<{",
+        "  AccountFrozen: string;",
+        "  RoleDenied: string;",
+        "}> = {",
+        '  AccountFrozen: "ACCOUNT_FROZEN",',
+        '  RoleDenied: "ROLE_DENIED",',
+        "};",
+      ].join("\n"),
+    );
+
+    const reversed = structuredClone(ir);
+    reversed.errorCodes = reversed.errorCodes.slice().reverse();
+    expect(renderTsClient(reversed)).toBe(ts);
+    expect(renderTsClient(await loadIr())).not.toContain("ContractErrorCodes");
+
+    const collision = structuredClone(ir);
+    collision.errorCodes.push({
+      name: "A1", code: "A1", category: "consumer", description: "", defaultHandling: "showMessage",
+    });
+    collision.errorCodes.push({
+      name: "A_1", code: "A_1", category: "consumer", description: "", defaultHandling: "showMessage",
+    });
+    expect(() => renderTsClient(collision)).toThrow(/派生标识符冲突/);
+
+    const invalid = structuredClone(ir);
+    invalid.errorCodes.push({
+      name: "bad", code: "ROLE-DENIED", category: "consumer", description: "", defaultHandling: "showMessage",
+    });
+    expect(() => renderTsClient(invalid)).toThrow(/SCREAMING_SNAKE_CASE/);
+
+    const typeCollision = await extractWith(["ROLE_DENIED"]);
+    typeCollision.types.push({
+      name: "ContractErrorCodes", kind: "object",
+      fields: [{ name: "id", gqlType: "String", isNonNull: true, isList: false, isScalar: true }],
+    });
+    typeCollision.operations[0].returnType = "ContractErrorCodes";
+    expect(() => renderTsClient(typeCollision)).toThrow(/ContractErrorCodes/);
+  });
+
   it("renders negative DTO/status gaps from exposureStatus", async () => {
     const ir = await loadIr();
     const clone = structuredClone(ir);

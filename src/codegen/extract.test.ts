@@ -396,6 +396,78 @@ describe("S1 shared contract extractor (ADR150)", () => {
     expect(() => renderTsErrorCodes({ codes: [] })).toThrow(/为空/);
   });
 
+  it("fails loud on duplicate names/codes in source error-codes.json (shared extract validation)", async () => {
+    const baseConfig = { groupOverrides: { ping: "Auth", risky: "Auth" } };
+    const dupName = structuredClone(ERROR_CODES);
+    dupName.codes.push({ ...dupName.codes[0]!, code: "OTHER_CODE" });
+    await expect(extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: API_CONTRACT,
+      errorCodes: dupName,
+      config: baseConfig,
+    })).rejects.toThrow(/error-codes\.codes\[2\].*name "AuthRequired" 重复/);
+
+    const dupCode = structuredClone(ERROR_CODES);
+    dupCode.codes.push({ ...dupCode.codes[0]!, name: "OtherName" });
+    await expect(extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: API_CONTRACT,
+      errorCodes: dupCode,
+      config: baseConfig,
+    })).rejects.toThrow(/error-codes\.codes\[2\].*code "AUTH_REQUIRED" 重复/);
+  });
+
+  it("validates config.errorCodes (format/dup/canonical conflicts/category guard) and trims entries", async () => {
+    const baseConfig = { groupOverrides: { ping: "Auth", risky: "Auth" } };
+    const withCodes = await extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: API_CONTRACT,
+      errorCodes: { ...ERROR_CODES, codes: ERROR_CODES.codes.map((c: { category?: string }) => ({ ...c, category: c.category === "consumer" ? "business" : c.category })) },
+      config: { ...baseConfig, errorCodes: [" ROLE_DENIED ", "ROLE_DENIED"] },
+    }).catch((e) => e as Error);
+    expect(withCodes).toBeInstanceOf(Error); // duplicate after trim
+
+    const accepted = await extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: API_CONTRACT,
+      errorCodes: ERROR_CODES,
+      config: { ...baseConfig, errorCodes: [" ROLE_DENIED ", "ACCOUNT_FROZEN"] },
+    });
+    expect(accepted.errorCodes.filter((c) => c.category === "consumer").map((c) => [c.name, c.code]))
+      .toEqual([["ROLE_DENIED", "ROLE_DENIED"], ["ACCOUNT_FROZEN", "ACCOUNT_FROZEN"]]);
+
+    const bads: Array<[unknown, RegExp]> = [
+      ["ROLE_DENIED", /必须为字符串数组/],
+      [[42], /必须为非空字符串/],
+      [["   "], /必须为非空字符串/],
+      [["ROLE-DENIED"], /SCREAMING_SNAKE_CASE/],
+      [["role_denied"], /SCREAMING_SNAKE_CASE/],
+      [["ROLE__DENIED"], /SCREAMING_SNAKE_CASE/],
+      [["ROLE_DENIED_"], /SCREAMING_SNAKE_CASE/],
+      [["ROLE_DENIED", "ROLE_DENIED"], /重复开放码/],
+      [["AUTH_REQUIRED"], /规范错误码冲突/],
+      [["TIMEOUT"], /规范错误码冲突/],
+      [["CANCELLED"], /规范错误码冲突/],
+    ];
+    for (const [errorCodes, pattern] of bads) {
+      await expect(extractContractIR({
+        schemaText: SCHEMA,
+        apiContract: API_CONTRACT,
+        errorCodes: ERROR_CODES,
+        config: { ...baseConfig, errorCodes: errorCodes as string[] },
+      })).rejects.toThrow(pattern);
+    }
+
+    const reservedCategory = structuredClone(ERROR_CODES);
+    reservedCategory.codes[0] = { ...reservedCategory.codes[0], category: "consumer" };
+    await expect(extractContractIR({
+      schemaText: SCHEMA,
+      apiContract: API_CONTRACT,
+      errorCodes: reservedCategory,
+      config: baseConfig,
+    })).rejects.toThrow(/保留 category "consumer"/);
+  });
+
   it("canonicalJson sorts object keys deterministically", () => {
     expect(canonicalJson({ b: 1, a: { d: 2, c: [3, { z: 1, y: 2 }] } }))
       .toBe('{"a":{"c":[3,{"y":2,"z":1}],"d":2},"b":1}');
