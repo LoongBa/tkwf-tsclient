@@ -12,8 +12,37 @@ export interface RequestContext {
   /** V4.9.26: 显式变量 GraphQL 类型声明。用于对象/复杂输入类型（如 LoginContextInput），
    * 默认 inferGraphQLType 对对象只能推断为 JSON，无法匹配 schema 的具体输入类型。 */
   variableTypes?: Record<string, string>;
+  /** Effective abort signal (caller signal / timeout combined) visible to hooks and fetch. */
   signal?: AbortSignal;
+  /** v4.10.173: per-call timeout budget in ms (validated finite > 0 before I/O). */
+  timeoutMs?: number;
+  /** v4.10.173: per-call tenant override (undefined inherit, null/blank suppress, value trim). */
+  tenantId?: number | string | null;
+  /** v4.10.173: per-call idempotency key — retry eligibility only (never injected into wire variables). */
+  idempotencyKey?: string;
   timestamp: string;
+}
+
+/**
+ * v4.10.173: unified per-call options (ADR158).
+ *
+ * Logical cross-SDK options: `signal` / `timeoutMs` / `tenantId` / `idempotencyKey`.
+ * TS codegen extensions `selection` and `variableTypes` are intentionally superset
+ * fields (documented language extension; shared fixture only drives the 4 logical fields).
+ */
+export interface TkwfCallOptions {
+  /** Caller cancellation; first-wins against timeoutMs. */
+  signal?: AbortSignal;
+  /** Positive finite timeout budget (ms) covering the whole logical call incl. retry/backoff. */
+  timeoutMs?: number;
+  /** Three-state tenant override: undefined inherit host/provider; null/blank suppress; value trims. */
+  tenantId?: number | string | null;
+  /** Retry eligibility only (mutations with retryMutations=true); does NOT add a wire variable. */
+  idempotencyKey?: string;
+  /** TS codegen-only selection override. */
+  selection?: string;
+  /** TS codegen-only variable type override. */
+  variableTypes?: Record<string, string>;
 }
 
 export interface ResponseContext<T = unknown> {
@@ -73,15 +102,18 @@ export interface Transport {
     bearerToken?: string;
     signal?: AbortSignal;
     selection?: string;
+    /** v4.10.173: per-call options (unified CallOptions). */
+    timeoutMs?: number;
+    tenantId?: number | string | null;
+    idempotencyKey?: string;
   }): Promise<T>;
 
-  /** V4.9.20: 执行原始 GraphQL 查询字符串（QueryBuilder 使用）。 */
+  /** V4.9.20 / v4.10.173: 执行原始 GraphQL 查询字符串（QueryBuilder 使用）。 */
   executeRawGraphQL<T>(
     query: string,
     sessionKey?: string,
-    signal?: AbortSignal,
-    /** V1.0.12: 尾参追加（源兼容）——JWT 会话 Bearer 凭据。 */
     bearerToken?: string,
+    options?: TkwfCallOptions,
   ): Promise<T>;
 
   // ── V1.0.12: 外部 IdP 登录能力（P3 能力即注册，null 即不支持）──
@@ -191,8 +223,14 @@ export class GraphQLTransport extends BaseHttpTransport {
     bearerToken?: string;
     signal?: AbortSignal;
     selection?: string;
+    timeoutMs?: number;
+    tenantId?: number | string | null;
+    idempotencyKey?: string;
   }): Promise<T> {
-    const { field, type, variables, variableTypes, sessionKey, bearerToken, signal, selection } = operation;
+    const {
+      field, type, variables, variableTypes, sessionKey, bearerToken, signal, selection,
+      timeoutMs, tenantId, idempotencyKey,
+    } = operation;
 
     // Build GraphQL document
     const varNames = variables ? Object.keys(variables) : [];
@@ -217,7 +255,12 @@ export class GraphQLTransport extends BaseHttpTransport {
     if (bearerToken) headers["Authorization"] = `Bearer ${bearerToken}`;
 
     const timestamp = new Date().toISOString();
-    const ctx: RequestContext = { field, type, variables, variableTypes, signal, timestamp };
+    const ctx: RequestContext = {
+      field, type, variables, variableTypes, signal, timestamp,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(tenantId !== undefined ? { tenantId } : {}),
+      ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+    };
 
     return this.executeHttp<T>(
       {
@@ -270,19 +313,27 @@ export class GraphQLTransport extends BaseHttpTransport {
     return events.length ? events : undefined;
   }
 
-  // V4.9.20: 执行原始 GraphQL 查询字符串（QueryBuilder 使用）。
-  // 复用 BaseHttpTransport 的签名/拦截器/重试链路。
+  // V4.9.20 / v4.10.173: 执行原始 GraphQL 查询字符串（QueryBuilder 使用）。
+  // 复用 BaseHttpTransport 的签名/拦截器/重试链路；位置 signal 参数已删除（统一 options）。
   async executeRawGraphQL<T>(
     query: string,
     sessionKey?: string,
-    signal?: AbortSignal,
-    bearerToken?: string,  // V1.0.12: 尾参追加（源兼容），JWT 会话 Bearer 凭据
+    bearerToken?: string,
+    options?: TkwfCallOptions,
   ): Promise<T> {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (sessionKey) headers["X-Session-Key"] = sessionKey;
     if (bearerToken) headers["Authorization"] = `Bearer ${bearerToken}`;  // V1.0.12
     const timestamp = new Date().toISOString();
-    const ctx: RequestContext = { field: "raw", type: "query", timestamp, signal };
+    const ctx: RequestContext = {
+      field: "raw",
+      type: "query",
+      timestamp,
+      ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      ...(options?.tenantId !== undefined ? { tenantId: options.tenantId } : {}),
+      ...(options?.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+    };
     return this.executeHttp<T>(
       { url: this.options.url, method: "POST", headers, body: JSON.stringify({ query }) },
       ctx,

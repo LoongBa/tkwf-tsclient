@@ -436,6 +436,32 @@ describe("ServiceProxy", () => {
 
       expect(transport.execute).toHaveBeenCalledTimes(1);
     });
+
+    it("forwards TkwfCallOptions logical fields (timeoutMs/tenantId/idempotencyKey)", async () => {
+      const transport = createMockTransport();
+      const proxy = new ServiceProxy({ transport });
+      const api = proxy.createUse();
+      const abortController = new AbortController();
+
+      await api.getUser?.(
+        { id: 1 },
+        {
+          signal: abortController.signal,
+          timeoutMs: 1500,
+          tenantId: null,
+          idempotencyKey: "key-9",
+        },
+      );
+
+      expect(transport.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          signal: abortController.signal,
+          timeoutMs: 1500,
+          tenantId: null,
+          idempotencyKey: "key-9",
+        }),
+      );
+    });
   });
 
   describe("response unwrapping", () => {

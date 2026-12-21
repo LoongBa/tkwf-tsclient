@@ -63,8 +63,8 @@ const vectors = JSON.parse(readFileSync(fixturePath, "utf8")) as Record<string, 
 // ── Fixture version ──────────────────────────────────────────────────────
 
 describe("cross-sdk fixture: version", () => {
-  it("fixtureVersion is 2", () => {
-    expect(vectors.fixtureVersion).toBe(2);
+  it("fixtureVersion is 3", () => {
+    expect(vectors.fixtureVersion).toBe(3);
   });
 });
 
@@ -154,6 +154,7 @@ describe("cross-sdk fixture: retry", () => {
         field: "fixture",
         type: vector.kind as "query" | "mutation",
         variables: (vector.variables ?? undefined) as Record<string, unknown> | undefined,
+        ...(vector.idempotencyKey !== undefined ? { idempotencyKey: vector.idempotencyKey as string } : {}),
         timestamp: "",
       };
       expect(BaseHttpTransport.isOperationRetryable(error, ctx, vector.retryMutations as boolean))
@@ -419,6 +420,131 @@ describe("cross-sdk fixture: queryBuilder", () => {
         expect(builder["compileGraphQLCountMode"]()).toBe(expectedCount);
       }
       expect(documents).toHaveLength(0);
+    });
+  }
+});
+
+// ── v4.10.173 CallOptions vectors ───────────────────────────────────────────
+
+function tsAbortError(): Error {
+  const err = new Error("The operation was aborted");
+  err.name = "AbortError";
+  return err;
+}
+
+function tsHangingFetch(_input: unknown, init?: RequestInit): Promise<Response> {
+  return new Promise<Response>((_resolve, reject) => {
+    const signal = init?.signal;
+    const rejectWithReason = (): void => reject(signal?.reason ?? tsAbortError());
+    if (signal?.aborted) {
+      rejectWithReason();
+      return;
+    }
+    signal?.addEventListener("abort", rejectWithReason, { once: true });
+  });
+}
+
+describe("cross-sdk fixture: callOptions", () => {
+  const callOptions = vectors.callOptions as Record<string, any>;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  for (const vector of callOptions.timeoutValidation as Array<Record<string, any>>) {
+    it(vector.name as string, async () => {
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        new Response(JSON.stringify({ data: { ping: true } }), { status: 200 }),
+      );
+      const transport = new GraphQLTransport({
+        url: "http://localhost/graphql",
+        retry: { maxAttempts: 1, baseDelaySeconds: 0, maxDelaySeconds: 0, jitter: false, retryOn: [] },
+      });
+      const controller = new AbortController();
+      if (vector.preCancelled === true) controller.abort();
+      const call = transport.execute({
+        field: "ping",
+        type: "query",
+        timeoutMs: vector.timeoutMs as number,
+        ...(vector.preCancelled === true ? { signal: controller.signal } : {}),
+      });
+      if (vector.expectedCode === null) {
+        await expect(call).resolves.toEqual({ ping: true });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      } else {
+        await expect(call).rejects.toMatchObject({ code: vector.expectedCode });
+        expect(fetchSpy).not.toHaveBeenCalled();
+      }
+    });
+  }
+
+  for (const vector of callOptions.tenantResolution as Array<Record<string, any>>) {
+    it(vector.name as string, async () => {
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        new Response(JSON.stringify({ data: { ping: true } }), { status: 200 }),
+      );
+      const transport = new GraphQLTransport({
+        url: "http://localhost/graphql",
+        tenantId: vector.hostTenantId as string | null,
+        ...(vector.providerConfigured === true
+          ? { tenantIdProvider: () => vector.providerResult as string | null }
+          : {}),
+      });
+      const call = vector.call as { mode: string; value?: string };
+      const op: Record<string, unknown> = { field: "ping", type: "query" };
+      if (call.mode === "suppress") op.tenantId = null;
+      else if (call.mode === "specific") op.tenantId = call.value;
+      await transport.execute(op as Parameters<GraphQLTransport["execute"]>[0]);
+      const init = fetchSpy.mock.calls[0][1] as RequestInit | undefined;
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const actual = Object.keys(headers).some((k) => k.toLowerCase() === "x-tenant-id")
+        ? Object.entries(headers).find(([k]) => k.toLowerCase() === "x-tenant-id")?.[1]
+        : undefined;
+      expect(actual).toBe(vector.expected === null ? undefined : vector.expected);
+    });
+  }
+
+  for (const vector of callOptions.timeoutAndCancel as Array<Record<string, any>>) {
+    it(vector.name as string, async () => {
+      const mode = vector.mode as string;
+      const backoff = mode.endsWith("-backoff");
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+        if (backoff) {
+          return Promise.resolve(new Response("{}", { status: 503 }));
+        }
+        return tsHangingFetch(input, init);
+      });
+      const controller = new AbortController();
+      let abortTimer: ReturnType<typeof setTimeout> | undefined;
+      if (mode.startsWith("cancel")) {
+        abortTimer = setTimeout(() => {
+          controller.abort(vector.cancelReason as string | undefined);
+        }, vector.cancelAfterMs as number);
+      }
+      const transport = new GraphQLTransport({
+        url: "http://localhost/graphql",
+        retry: {
+          maxAttempts: 3,
+          baseDelaySeconds: 1,
+          maxDelaySeconds: 10,
+          jitter: false,
+          retryOn: ["NETWORK_ERROR", "SERVER_ERROR"],
+        },
+      });
+      try {
+        await expect(
+          transport.execute({
+            field: "ping",
+            type: "query",
+            timeoutMs: vector.timeoutMs as number,
+            ...(mode.startsWith("cancel") ? { signal: controller.signal } : {}),
+          }),
+        ).rejects.toMatchObject({ code: vector.expectedCode });
+        expect(fetchSpy).toHaveBeenCalledTimes(vector.expectedCalls as number);
+      } finally {
+        if (abortTimer !== undefined) clearTimeout(abortTimer);
+      }
     });
   }
 });

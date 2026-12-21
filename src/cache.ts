@@ -10,7 +10,13 @@
 //   TanStack 无会话维度（key 由应用层管），tsclient 必须纳入以隔离不同登录会话数据。
 // - 单一重试归属：transport 层已有重试（retryOn 错误码），缓存层显式 retry:false。
 
-import type { Transport } from "./transport";
+import type { Transport, TkwfCallOptions } from "./transport";
+
+/** v4.10.173: logical runtime call options honored by RpcCache (selection/variableTypes stay top-level single source). */
+export type RpcCallOptions = Pick<
+  TkwfCallOptions,
+  "signal" | "timeoutMs" | "tenantId" | "idempotencyKey"
+>;
 
 // ── 配置与类型（零运行时，静态引用，不加载 query-core）──────────────────────────
 
@@ -21,14 +27,54 @@ export interface RpcCacheConfig {
   gcTime?: number;
 }
 
-/** 缓存 key：会话分桶。selection 可选（REST 模式无子字段选择）。 */
+/**
+ * 缓存 key：会话分桶（v4.10.173 增可选租户段）。
+ * 前 5 段保持旧形态；仅当 callOptions 指定 tenantId 覆盖时追加第 6 段：
+ * - null / 空白 -> `\u0000tenant:suppress`（显式抑制）
+ * - 非空字符串 -> `tenant:<trimmed>`
+ * 未指定（undefined/缺省）-> 不追加（host/provider 环境级租户不入键，见 D07 BP-08 前提）。
+ */
 export type RpcQueryKey = readonly [
   scenario: string,
   sessionKey: string | null,
   field: string,
   variables: unknown,
   selection?: string,
+  tenantKey?: string,
 ];
+
+function tenantCacheKey(callOptions?: RpcCallOptions): string | undefined {
+  if (!callOptions || callOptions.tenantId === undefined) return undefined;
+  if (callOptions.tenantId === null) return "\u0000tenant:suppress";
+  const trimmed = String(callOptions.tenantId).trim();
+  return trimmed.length === 0 ? "\u0000tenant:suppress" : `tenant:${trimmed}`;
+}
+
+function combineSignals(
+  first?: AbortSignal,
+  second?: AbortSignal,
+): { signal?: AbortSignal; cleanup: () => void } {
+  if (!first && !second) return { signal: undefined, cleanup: () => {} };
+  if (!first) return { signal: second, cleanup: () => {} };
+  if (!second) return { signal: first, cleanup: () => {} };
+  const controller = new AbortController();
+  const onAbort = (): void => {
+    if (!controller.signal.aborted) controller.abort();
+  };
+  if (first.aborted || second.aborted) {
+    controller.abort();
+  } else {
+    first.addEventListener("abort", onAbort, { once: true });
+    second.addEventListener("abort", onAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      first.removeEventListener("abort", onAbort);
+      second.removeEventListener("abort", onAbort);
+    },
+  };
+}
 
 /**
  * 传给 queryFn 的上下文。对齐 TanStack QueryFunctionContext 的可用字段子集——
@@ -51,6 +97,8 @@ export interface RpcQueryOptions {
   selection?: string;
   transport: Transport;
   getSessionKey: () => string | null;
+  /** v4.10.173: logical call options forwarded to transport.execute (tenantId must match key derivation). */
+  callOptions?: RpcCallOptions;
 }
 
 /** enableRpcCache 返回的缓存客户端。泛型 T 由调用点指定（enableRpcCache<QueryClient>()），消除消费端 as 收窄。 */
@@ -74,8 +122,12 @@ export function createRpcQueryKey(
   field: string,
   variables?: Record<string, unknown>,
   selection?: string,
+  callOptions?: RpcCallOptions,
 ): RpcQueryKey {
-  return [scenario, sessionKey, field, stableSerialize(variables), selection] as const;
+  const key: unknown[] = [scenario, sessionKey, field, stableSerialize(variables), selection];
+  const tenantKey = tenantCacheKey(callOptions);
+  if (tenantKey !== undefined) key.push(tenantKey);
+  return key as unknown as RpcQueryKey;
 }
 
 // ── queryFn 适配：把 tsclient Transport 调用包装成 TanStack queryFn 形态 ──────────
@@ -83,17 +135,28 @@ export function createRpcQueryKey(
 export function createRpcQueryFn<T>(
   options: RpcQueryOptions,
 ): (ctx: RpcQueryContext) => Promise<T> {
-  const { transport, field, type = "query", variables, variableTypes, selection, getSessionKey } = options;
-  return (ctx) =>
-    transport.execute<T>({
-      field,
-      type,
-      variables,
-      variableTypes,
-      selection,
-      sessionKey: getSessionKey() ?? undefined,
-      signal: ctx.signal,
-    });
+  const {
+    transport, field, type = "query", variables, variableTypes, selection, getSessionKey, callOptions,
+  } = options;
+  return async (ctx) => {
+    const { signal, cleanup } = combineSignals(ctx.signal, callOptions?.signal);
+    try {
+      return await transport.execute<T>({
+        field,
+        type,
+        variables,
+        variableTypes,
+        selection,
+        sessionKey: getSessionKey() ?? undefined,
+        ...(signal !== undefined ? { signal } : {}),
+        ...(callOptions?.timeoutMs !== undefined ? { timeoutMs: callOptions.timeoutMs } : {}),
+        ...(callOptions?.tenantId !== undefined ? { tenantId: callOptions.tenantId } : {}),
+        ...(callOptions?.idempotencyKey !== undefined ? { idempotencyKey: callOptions.idempotencyKey } : {}),
+      });
+    } finally {
+      cleanup();
+    }
+  };
 }
 
 // ── 懒加载工厂（复用 schema-parser 模板；Oracle M4：webpackIgnore + 变量模块名）────

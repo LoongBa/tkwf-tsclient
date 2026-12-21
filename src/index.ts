@@ -10,6 +10,7 @@ export type {
   SignHandler,
   RequestContext,
   ResponseContext,
+  TkwfCallOptions,
   ExternalLoginResult,  // V1.0.12
 } from "./transport";
 

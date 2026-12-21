@@ -33,18 +33,22 @@ export abstract class BaseHttpTransport implements Transport {
     field: string;
     type: "query" | "mutation";
     variables?: Record<string, unknown>;
+    variableTypes?: Record<string, string>;
     sessionKey?: string;
     bearerToken?: string;  // V1.0.12
     signal?: AbortSignal;
     selection?: string;
+    timeoutMs?: number;
+    tenantId?: number | string | null;
+    idempotencyKey?: string;
   }): Promise<T>;
 
-  /** V4.9.20: 执行原始 GraphQL 查询字符串（QueryBuilder 使用）。 */
+  /** V4.9.20 / v4.10.173: 执行原始 GraphQL 查询字符串（QueryBuilder 使用）。 */
   abstract executeRawGraphQL<T>(
     query: string,
     sessionKey?: string,
-    signal?: AbortSignal,
-    bearerToken?: string,  // V1.0.12: 尾参追加（源兼容）
+    bearerToken?: string,
+    options?: import("./transport").TkwfCallOptions,
   ): Promise<T>;
 
   /**
@@ -60,55 +64,101 @@ export abstract class BaseHttpTransport implements Transport {
     const startTime =
       typeof performance !== "undefined" ? performance.now() : Date.now();
 
-    // ① onRequest interceptor — may mutate ctx
-    if (this.options.onRequest) {
-      const modified = await this.options.onRequest(ctx);
-      if (modified) Object.assign(ctx, modified);
-    }
-
-    // ①b v4.10.169 (G14): 租户传播——X-Tenant-Id（三态；onRequest 显式设置优先，不覆盖）
-    const tenantId = this.resolveTenantId();
+    // ⓪ v4.10.173: validate timeoutMs BEFORE pre-cancellation and before any I/O / hooks.
+    const timeoutMs = ctx.timeoutMs;
     if (
-      tenantId !== undefined &&
-      !Object.keys(request.headers).some((k) => k.toLowerCase() === "x-tenant-id")
+      timeoutMs !== undefined &&
+      !(typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0)
     ) {
-      request.headers["X-Tenant-Id"] = tenantId;
+      throw new DomainClientError(
+        "timeoutMs must be a positive finite number.",
+        "INVALID_ARGUMENT",
+      );
     }
 
-    // ② signHandler — adds extra headers
-    if (this.options.signHandler) {
-      const extraHeaders = await this.options.signHandler({
-        url: request.url,
-        method: request.method,
-        headers: request.headers,
-        body: request.body,
-        timestamp: ctx.timestamp,
-      });
-      Object.assign(request.headers, extraHeaders);
+    // ⓪b First-wins cancel/timeout composition (only when timeoutMs is present).
+    let controller: AbortController | undefined;
+    let callerSignal: AbortSignal | undefined;
+    let onCallerAbort: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    if (timeoutMs !== undefined) {
+      controller = new AbortController();
+      callerSignal = ctx.signal;
+      if (callerSignal) {
+        if (callerSignal.aborted) {
+          controller.abort();
+        } else {
+          const ctrl = controller;
+          onCallerAbort = () => {
+            if (!ctrl.signal.aborted) ctrl.abort();
+          };
+          callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+        }
+      }
+      const ctrl = controller;
+      timer = setTimeout(() => {
+        if (ctrl.signal.aborted) return; // first-wins: caller already cancelled
+        timedOut = true;
+        ctrl.abort();
+      }, timeoutMs);
+      ctx.signal = ctrl.signal;
     }
 
-    // ③ fetch + retry
-    const { data, json, headers } = await this.executeWithRetry<{
-      data: T; json: unknown; headers: Headers;
-    }>(async () => {
-      let response: Response;
-      try {
-        response = await fetch(request.url, {
+    try {
+      // ① onRequest interceptor — may mutate ctx
+      if (this.options.onRequest) {
+        const modified = await this.options.onRequest(ctx);
+        if (modified) Object.assign(ctx, modified);
+      }
+
+      // ①b v4.10.169 (G14) / v4.10.173: 租户传播——X-Tenant-Id（三态；call > provider > static）
+      const tenantId = this.resolveTenantId(ctx);
+      if (
+        tenantId !== undefined &&
+        !Object.keys(request.headers).some((k) => k.toLowerCase() === "x-tenant-id")
+      ) {
+        request.headers["X-Tenant-Id"] = tenantId;
+      }
+
+      // ② signHandler — adds extra headers
+      if (this.options.signHandler) {
+        const extraHeaders = await this.options.signHandler({
+          url: request.url,
           method: request.method,
           headers: request.headers,
-          credentials: "same-origin",
-          signal: ctx.signal,
-          body: request.body || undefined,
+          body: request.body,
+          timestamp: ctx.timestamp,
         });
-      } catch (err) {
-        if (err instanceof Error && err.name === "AbortError") {
-          throw new DomainClientError("Request cancelled", "CANCELLED", err);
-        }
-        if (err instanceof TypeError) {
-          throw new DomainClientError("Network error", "NETWORK_ERROR", err);
-        }
-        throw err;
+        Object.assign(request.headers, extraHeaders);
       }
+
+      // ③ fetch + retry
+      const { data, json, headers } = await this.executeWithRetry<{
+        data: T; json: unknown; headers: Headers;
+      }>(async () => {
+        let response: Response;
+        try {
+          response = await fetch(request.url, {
+            method: request.method,
+            headers: request.headers,
+            credentials: "same-origin",
+            signal: ctx.signal,
+            body: request.body || undefined,
+          });
+        } catch (err) {
+          if (ctx.signal?.aborted) {
+            throw new DomainClientError(
+              "Request cancelled",
+              "CANCELLED",
+              err instanceof Error ? err : undefined,
+            );
+          }
+          if (err instanceof TypeError) {
+            throw new DomainClientError("Network error", "NETWORK_ERROR", err);
+          }
+          throw err;
+        }
 
       // Read response body text first (needed for error code parsing)
       const bodyText = await response.text();
@@ -159,6 +209,28 @@ export abstract class BaseHttpTransport implements Transport {
     }
 
     return data as T;
+    } catch (err) {
+      if (timedOut) {
+        throw new DomainClientError(
+          "Request timed out",
+          "TIMEOUT",
+          err instanceof Error ? err : undefined,
+        );
+      }
+      if (ctx.signal?.aborted && !(err instanceof DomainClientError)) {
+        throw new DomainClientError(
+          "Request cancelled",
+          "CANCELLED",
+          err instanceof Error ? err : undefined,
+        );
+      }
+      throw err;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (callerSignal && onCallerAbort) {
+        callerSignal.removeEventListener("abort", onCallerAbort);
+      }
+    }
   }
 
   /**
@@ -182,8 +254,18 @@ export abstract class BaseHttpTransport implements Transport {
 
   // ── v4.10.169 (G14/G5) helpers ──────────────────────────────────────────
 
-  /** 解析租户传播值（三态：undefined/null 不发送；number/string 发送）。 */
-  protected resolveTenantId(): string | undefined {
+  /**
+   * v4.10.173: resolves `X-Tenant-Id` with per-call override precedence:
+   * `ctx.tenantId !== undefined` wins over provider/static. Within override:
+   * null/blank suppresses; number/string sends trimmed text. Without override:
+   * provider > static; provider returning null/undefined/blank suppresses.
+   */
+  protected resolveTenantId(ctx?: RequestContext): string | undefined {
+    if (ctx && ctx.tenantId !== undefined) {
+      if (ctx.tenantId === null) return undefined;
+      const text = String(ctx.tenantId).trim();
+      return text.length > 0 ? text : undefined;
+    }
     const raw = this.options.tenantIdProvider
       ? this.options.tenantIdProvider()
       : this.options.tenantId;
@@ -275,6 +357,9 @@ export abstract class BaseHttpTransport implements Transport {
     ) return false;
     if (ctx.type === "query") return true;
     if (!retryMutations) return false;
+    // v4.10.173: direct per-call idempotencyKey (retry eligibility only; never injected into wire vars).
+    const direct = ctx.idempotencyKey;
+    if (typeof direct === "string" && direct.trim().length > 0) return true;
     const vars = ctx.variables ?? {};
     for (const key of ["idempotencyKey", "idempotency_key"]) {
       const v = vars[key];

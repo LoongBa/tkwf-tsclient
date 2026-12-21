@@ -4,6 +4,8 @@ TypeScript Domain 客户端 SDK，为 [TKWF](https://github.com/LoongBa/TKW.Fram
 同时支持 **GraphQL**（HotChocolate 服务端）和 **REST** 两种传输协议。
 
 > **Related repositories**: Dart/Flutter client [`LoongBa/tkwf-dart-client`](https://github.com/LoongBa/tkwf-dart-client) · ArkTS/HarmonyOS client [`LoongBa/tkwf-arkts-client`](https://github.com/LoongBa/tkwf-arkts-client) · Shared contract IR (`contract.ir.json`) is extracted by this package's `tkwf-contract` CLI; TS emitter, Dart emitter (in the Dart repo) and ArkTS emitter (`emit-arkts`) all render that same IR.
+>
+> **v4.10.173**: `@tkwf/tsclient` **1.4.0** — unified per-call `TkwfCallOptions` (`signal` / `timeoutMs` / `tenantId` 三态 / `idempotencyKey` + TS `selection`/`variableTypes` 超集)。`ServiceProxy` 第二参数与生成服务接口 `options?: TkwfCallOptions`；`QueryBuilder` 终态方法（`toListAsync`/`toPageAsync`/`countAsync`/`toAggregateAsync`）增 `options?`；**破坏性**：`Transport.executeRawGraphQL` 位置 `signal` 已删除，签名改为 `(query, sessionKey?, bearerToken?, options?)`（`@tkwf/tsclient-mock` 同步 1.5.0）；`RpcQueryKey` 在调用级 `tenantId` 覆盖时追加租户段；`cross-sdk-vectors.json` `fixtureVersion: 3`。
 
 ---
 
@@ -434,6 +436,28 @@ await api.rankings_Execute(
 
 未配置时行为与旧版完全一致（object 入参推断为 `JSON`）。
 
+### 调用级选项 `TkwfCallOptions`（v4.10.173）
+
+```typescript
+import { Tkwf, type TkwfCallOptions } from "@tkwf/tsclient";
+
+const options: TkwfCallOptions = {
+  signal: controller.signal,       // 调用方取消（first-wins with timeoutMs）
+  timeoutMs: 5000,                 // 有限正数；覆盖发送+重试+退避；超时 → TIMEOUT（不重试）
+  tenantId: "42",                  // 三态：undefined 继承 host/provider；null/空白抑制；值 trim 后发送
+  idempotencyKey: "order-123",     // 仅 mutation 重试资格（需 retryMutations=true）；不注入 wire 变量
+  // selection / variableTypes 为 TS codegen 扩展（跨端逻辑字段仅 4 个）
+};
+
+await Tkwf.User.Use<IOrdersApi>().createOrder({ input }, options);
+await Tkwf.User.Query<Order>("Order").toListAsync({ timeoutMs: 5000, tenantId: null });
+```
+
+- `timeoutMs` 非正/非有限/非数字 → `INVALID_ARGUMENT`（在任何 I/O/预取消前）；调用级 `timeoutMs` 与调用方取消同时发生时 **first-wins**；非法取消 reason（含 `"timeout"`）仍为 `CANCELLED`，仅内部超时映射 `TIMEOUT`。
+- 租户优先级：调用级 > provider > host 静态；`RpcQueryKey` 仅在调用级 `tenantId` 指定时追加 tenant 段（环境级租户须按会话固定，运行期修改 host 租户需手动 `clearSession`）。
+- 宿主便捷方法（`DomainClientUser.loginByPassword` 等）保留既有 `signal` 参数，本轮无 `timeoutMs/tenantId` 选项；`AbortSignal.timeout()` 属调用方取消，映射 `CANCELLED` 而非 `TIMEOUT`。
+- `createRpcQueryFn` 透传 `RpcQueryOptions.callOptions`（逻辑四字段，`selection`/`variableTypes` 保持顶层单源），`ctx.signal` 与 `callOptions.signal` 任一取消即取消（cleanup 在 finally）。
+
 ### 从存储恢复会话（`GetUser`）
 
 ```typescript
@@ -646,9 +670,19 @@ interface Transport {
     variables?: Record<string, unknown>;
     variableTypes?: Record<string, string>;  // GraphQL 变量类型声明（V4.9.26，复杂 DTO 入参必须）
     sessionKey?: string;
+    bearerToken?: string;
     signal?: AbortSignal;
     selection?: string;     // GraphQL 子字段选择（仅 GraphQLTransport 使用）
+    timeoutMs?: number;     // v4.10.173: 有限正数（ms），覆盖整个逻辑调用
+    tenantId?: number | string | null;  // v4.10.173: 调用级三态覆盖
+    idempotencyKey?: string;            // v4.10.173: mutation 重试资格（不注入 wire）
   }): Promise<T>;
+  executeRawGraphQL<T>(
+    query: string,
+    sessionKey?: string,
+    bearerToken?: string,   // v4.10.173 破坏性：原位置 signal 删除
+    options?: TkwfCallOptions,
+  ): Promise<T>;
 }
 ```
 
@@ -823,14 +857,24 @@ const queryFn = createRpcQueryFn({
   transport: Tkwf.User.getTransport(),
   getSessionKey: () => Tkwf.User.sessionKey,
 });
-const queryKey = createRpcQueryKey("default", Tkwf.User.sessionKey, "getOrders", variables, "id,name");
+const keyOptions = { timeoutMs: 5000, tenantId: "42" }; // callOptions 逻辑四字段（selection/variableTypes 保持顶层）
+const queryFn = createRpcQueryFn({
+  scenario: "default", field: "getOrders", type: "query",
+  variables, selection: "id,name",
+  transport: Tkwf.User.getTransport(),
+  getSessionKey: () => Tkwf.User.sessionKey,
+  callOptions: keyOptions,
+});
+const queryKey = createRpcQueryKey(
+  "default", Tkwf.User.sessionKey, "getOrders", variables, "id,name", keyOptions,
+);
 
 const { data, isPending } = useQuery({ queryKey, queryFn, queryClient: client });
 ```
 
 ### 会话清理
 
-缓存 key 采用**会话分桶** `[scenario, sessionKey, field, variables, selection]`——不同登录会话数据天然隔离。
+缓存 key 采用**会话分桶** `[scenario, sessionKey, field, variables, selection]`——不同登录会话数据天然隔离。v4.10.173 起若调用级 `RpcCallOptions.tenantId` 指定（`null`/空白为 `suppress` 标记），追加可选第 6 段租户键并保持旧 5 元组不变；`ctx.signal` 与 `callOptions.signal` 任一取消都会中止（finally 清理监听）。环境级租户（host/provider）不入键：host 租户应按会话固定，运行期修改 host 租户须手动 `clearSession`。
 
 > ⚠️ **`logout()` 不会自动清缓存** —— 必须在登出流程中显式调用 `clearSession`，否则旧会话缓存残留：
 
@@ -876,7 +920,7 @@ The "@tanstack/query-core" package is required for the RPC cache. Install it: np
 
 ```bash
 npm run build  # 编译 dist/（含 tkwf-contract CLI）
-npm test       # 运行测试（23 test files / 533 tests）
+npm test       # 运行测试（23 test files / 571 tests）
 npm run test   # vitest
 ```
 

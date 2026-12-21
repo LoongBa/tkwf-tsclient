@@ -1,5 +1,5 @@
 {
-  "fixtureVersion": 2,
+  "fixtureVersion": 3,
   "description": "Language-neutral TKWF client SDK cross-language vectors shared byte-identically by TypeScript, Dart and ArkTS SDKs.",
   "errorMappings": [
     {
@@ -866,6 +866,191 @@
       },
       "retryMutations": true,
       "expected": false
+    },
+    {
+      "name": "mutation retryable with direct idempotencyKey option",
+      "code": "SERVER_ERROR",
+      "kind": "mutation",
+      "variables": null,
+      "idempotencyKey": "key-direct",
+      "retryMutations": true,
+      "expected": true
+    },
+    {
+      "name": "mutation blank direct idempotencyKey falls back to variables",
+      "code": "SERVER_ERROR",
+      "kind": "mutation",
+      "variables": {
+        "idempotencyKey": "key-var"
+      },
+      "idempotencyKey": "  ",
+      "retryMutations": true,
+      "expected": true
+    },
+    {
+      "name": "mutation direct idempotencyKey requires retryMutations",
+      "code": "SERVER_ERROR",
+      "kind": "mutation",
+      "variables": null,
+      "idempotencyKey": "key-direct",
+      "retryMutations": false,
+      "expected": false
+    },
+    {
+      "name": "mutation direct idempotencyKey does not bypass TIMEOUT exclusion",
+      "code": "TIMEOUT",
+      "kind": "mutation",
+      "variables": null,
+      "idempotencyKey": "key-direct",
+      "retryMutations": true,
+      "expected": false
+    },
+    {
+      "name": "query retryable with direct idempotencyKey option",
+      "code": "SERVER_ERROR",
+      "kind": "query",
+      "variables": null,
+      "idempotencyKey": "key-direct",
+      "retryMutations": false,
+      "expected": true
     }
-  ]
+  ],
+  "callOptions": {
+    "timeoutValidation": [
+      {
+        "name": "positive timeoutMs is accepted",
+        "timeoutMs": 1000,
+        "expectedCode": null
+      },
+      {
+        "name": "zero timeoutMs rejected before network",
+        "timeoutMs": 0,
+        "expectedCode": "INVALID_ARGUMENT"
+      },
+      {
+        "name": "negative timeoutMs rejected before network",
+        "timeoutMs": -1,
+        "expectedCode": "INVALID_ARGUMENT"
+      },
+      {
+        "name": "pre-cancelled with invalid timeoutMs reports INVALID_ARGUMENT",
+        "timeoutMs": 0,
+        "preCancelled": true,
+        "expectedCode": "INVALID_ARGUMENT"
+      }
+    ],
+    "tenantResolution": [
+      {
+        "name": "inherit uses provider over static",
+        "hostTenantId": "host-tenant",
+        "providerConfigured": true,
+        "providerResult": "provider-tenant",
+        "call": {
+          "mode": "inherit"
+        },
+        "expected": "provider-tenant"
+      },
+      {
+        "name": "inherit provider returning null suppresses static",
+        "hostTenantId": "host-tenant",
+        "providerConfigured": true,
+        "providerResult": null,
+        "call": {
+          "mode": "inherit"
+        },
+        "expected": null
+      },
+      {
+        "name": "inherit uses static when provider absent",
+        "hostTenantId": "host-tenant",
+        "providerConfigured": false,
+        "providerResult": null,
+        "call": {
+          "mode": "inherit"
+        },
+        "expected": "host-tenant"
+      },
+      {
+        "name": "call specific overrides provider and trims",
+        "hostTenantId": "host-tenant",
+        "providerConfigured": true,
+        "providerResult": "provider-tenant",
+        "call": {
+          "mode": "specific",
+          "value": "  call-tenant  "
+        },
+        "expected": "call-tenant"
+      },
+      {
+        "name": "call suppress overrides provider",
+        "hostTenantId": "host-tenant",
+        "providerConfigured": true,
+        "providerResult": "provider-tenant",
+        "call": {
+          "mode": "suppress"
+        },
+        "expected": null
+      },
+      {
+        "name": "call blank specific suppresses",
+        "hostTenantId": "host-tenant",
+        "providerConfigured": true,
+        "providerResult": "provider-tenant",
+        "call": {
+          "mode": "specific",
+          "value": "   "
+        },
+        "expected": null
+      }
+    ],
+    "timeoutAndCancel": [
+      {
+        "name": "timeout fires and reports TIMEOUT without retry",
+        "mode": "timeout",
+        "timeoutMs": 20,
+        "expectedCode": "TIMEOUT",
+        "expectedCalls": 1
+      },
+      {
+        "name": "caller cancel during send reports CANCELLED",
+        "mode": "cancel",
+        "timeoutMs": 500,
+        "cancelAfterMs": 5,
+        "expectedCode": "CANCELLED",
+        "expectedCalls": 1
+      },
+      {
+        "name": "caller cancel wins race against later timer",
+        "mode": "cancel",
+        "timeoutMs": 30,
+        "cancelAfterMs": 5,
+        "expectedCode": "CANCELLED",
+        "expectedCalls": 1
+      },
+      {
+        "name": "caller cancel with reason timeout remains CANCELLED",
+        "mode": "cancel",
+        "timeoutMs": 500,
+        "cancelAfterMs": 5,
+        "cancelReason": "timeout",
+        "expectedCode": "CANCELLED",
+        "expectedCalls": 1
+      },
+      {
+        "name": "timeout during retry backoff reports TIMEOUT",
+        "mode": "timeout-backoff",
+        "timeoutMs": 20,
+        "expectedCode": "TIMEOUT",
+        "expectedCalls": 1
+      },
+      {
+        "name": "caller cancel during retry backoff reports CANCELLED",
+        "mode": "cancel-backoff",
+        "timeoutMs": 500,
+        "cancelAfterMs": 5,
+        "expectedCode": "CANCELLED",
+        "expectedCalls": 1
+      }
+    ]
+  }
 }

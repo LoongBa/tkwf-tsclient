@@ -808,4 +808,54 @@ describe("RestTransport", () => {
       );
     });
   });
+
+  // ── v4.10.173: CallOptions on REST channel (shared executeHttp) ──
+  describe("CallOptions (v4.10.173)", () => {
+    it("rejects invalid timeoutMs before fetch with INVALID_ARGUMENT", async () => {
+      const fetchSpy = vi.spyOn(globalThis, "fetch");
+      const transport = new RestTransport({ url: "http://localhost:5000" });
+      await expect(transport.execute({
+        field: "users", type: "query", timeoutMs: 0,
+      })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      await expect(transport.execute({
+        field: "users", type: "query", timeoutMs: Number.NaN,
+      })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it("call-level tenantId overrides provider/static and null suppresses", async () => {
+      const fetchMock = mockFetch({ ok: true });
+      const transport = new RestTransport({
+        url: "http://localhost:5000",
+        tenantId: "host-tenant",
+        tenantIdProvider: () => "provider-tenant",
+      });
+      await transport.execute({ field: "users", type: "query", tenantId: " call-tenant " });
+      let headers = (fetchMock.mock.calls[0][1] as RequestInit).headers as Record<string, string>;
+      expect(headers["X-Tenant-Id"]).toBe("call-tenant");
+
+      mockFetch({ ok: true });
+      await transport.execute({ field: "users", type: "query", tenantId: null });
+      headers = (fetchMock.mock.calls[1][1] as RequestInit).headers as Record<string, string>;
+      expect(headers["X-Tenant-Id"]).toBeUndefined();
+    });
+
+    it("call timeout aborts REST fetch and maps TIMEOUT", async () => {
+      const abortError = Object.assign(new Error("aborted"), { name: "AbortError" });
+      vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+        return new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          if (signal?.aborted) {
+            reject(abortError);
+            return;
+          }
+          signal?.addEventListener("abort", () => reject(abortError), { once: true });
+        });
+      });
+      const transport = new RestTransport({ url: "http://localhost:5000" });
+      await expect(transport.execute({
+        field: "users", type: "query", timeoutMs: 20,
+      })).rejects.toMatchObject({ code: "TIMEOUT" });
+    });
+  });
 });

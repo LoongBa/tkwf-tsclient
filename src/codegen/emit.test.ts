@@ -23,7 +23,7 @@ describe("S1.3 TS client emitter (IR only)", () => {
     const ts = renderTsClient(ir);
 
     expect(ts).toContain(`// contractHash: ${ir.contractHash}`);
-    expect(ts).toContain('import type { ChainablePromise } from "@tkwf/tsclient";');
+    expect(ts).toContain('import type { ChainablePromise, TkwfCallOptions } from "@tkwf/tsclient";');
     expect(ts).toContain("export const Query = {");
     expect(ts).toContain("export const Mutation = {");
     expect(ts).toContain("export const operationSelection = {");
@@ -34,10 +34,10 @@ describe("S1.3 TS client emitter (IR only)", () => {
     expect(ts).toContain("export interface SystemService {");
     expect(ts).toContain("export interface PaymentLogQueryService {");
     expect(ts).toContain("export interface AuthService {");
-    expect(ts).toContain("ping(args?: Record<string, unknown>): ChainablePromise<boolean>;");
-    expect(ts).toContain("paymentLog(args?: PaymentLogArgs): ChainablePromise<PaymentLogConnection>;");
-    expect(ts).toContain("listPaymentLogs(args?: ListPaymentLogsArgs): ChainablePromise<PaymentLog[]>;");
-    expect(ts).toContain("loginByPassword(args?: Record<string, unknown>): ChainablePromise<LoginPayload>;");
+    expect(ts).toContain("ping(args?: Record<string, unknown>, options?: TkwfCallOptions): ChainablePromise<boolean>;");
+    expect(ts).toContain("paymentLog(args?: PaymentLogArgs, options?: TkwfCallOptions): ChainablePromise<PaymentLogConnection>;");
+    expect(ts).toContain("listPaymentLogs(args?: ListPaymentLogsArgs, options?: TkwfCallOptions): ChainablePromise<PaymentLog[]>;");
+    expect(ts).toContain("loginByPassword(args?: Record<string, unknown>, options?: TkwfCallOptions): ChainablePromise<LoginPayload>;");
 
     // selection 使用裸键 + 双引号值（@tkwf/tsclient-mock parse-doc 兼容）
     expect(ts).toContain('loginByPassword: "success userName sessionKey isFromPersistentSource",');
@@ -61,7 +61,7 @@ describe("S1.3 TS client emitter (IR only)", () => {
 
     // S1 审核 MAJOR-1: resolverField 显式来自 IR（非常规名 getChannelConfigs ≠ camelCase(ChannelConfig)）
     expect(ts).toContain("export interface ChannelConfigService {");
-    expect(ts).toContain("getChannelConfigs(args?: GetChannelConfigsArgs): ChainablePromise<ChannelConfigConnection>;");
+    expect(ts).toContain("getChannelConfigs(args?: GetChannelConfigsArgs, options?: TkwfCallOptions): ChainablePromise<ChannelConfigConnection>;");
     expect(ts).toContain('registerQueryBuilder("ChannelConfig", (transport, field, sessionKey) =>');
     expect(ts).toContain('  new ChannelConfigQueryBuilder(transport, field, sessionKey), "getChannelConfigs");');
 
@@ -97,10 +97,10 @@ describe("S1.3 TS client emitter (IR only)", () => {
       config: { groupOverrides: { listA: "S", listB: "S", listC: "S", node: "S" } },
     });
     const ts = renderTsClient(ir);
-    expect(ts).toContain("listA(args?: Record<string, unknown>): ChainablePromise<string[]>;");
-    expect(ts).toContain("listB(args?: Record<string, unknown>): ChainablePromise<Array<string | null>>;");
-    expect(ts).toContain("listC(args?: Record<string, unknown>): ChainablePromise<string[]>;");
-    expect(ts).toContain("node(args?: Record<string, unknown>): ChainablePromise<Node>;");
+    expect(ts).toContain("listA(args?: Record<string, unknown>, options?: TkwfCallOptions): ChainablePromise<string[]>;");
+    expect(ts).toContain("listB(args?: Record<string, unknown>, options?: TkwfCallOptions): ChainablePromise<Array<string | null>>;");
+    expect(ts).toContain("listC(args?: Record<string, unknown>, options?: TkwfCallOptions): ChainablePromise<string[]>;");
+    expect(ts).toContain("node(args?: Record<string, unknown>, options?: TkwfCallOptions): ChainablePromise<Node>;");
     expect(ts).toContain("export interface Node {");
     expect(ts).toContain("  id: string;");
   });

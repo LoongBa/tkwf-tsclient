@@ -241,12 +241,14 @@ describe("GraphQLTransport", () => {
       expect(options.signal).toBe(abortController.signal);
     });
 
-    it("throws CANCELLED on AbortError", async () => {
-      vi.mocked(fetch).mockRejectedValueOnce(new DOMException("Aborted", "AbortError"));
+    it("throws CANCELLED on AbortError when signal is aborted", async () => {
+      const ac = new AbortController();
+      ac.abort();
+      vi.mocked(fetch).mockRejectedValueOnce(ac.signal.reason);
       const transport = new GraphQLTransport({ url: "/graphql" });
 
       await expect(
-        transport.execute({ field: "ping", type: "mutation" }),
+        transport.execute({ field: "ping", type: "mutation", signal: ac.signal }),
       ).rejects.toMatchObject({ code: "CANCELLED" });
     });
 
@@ -594,14 +596,185 @@ describe("GraphQLTransport", () => {
       expect(headers["Authorization"]).toBeUndefined();
     });
 
-    it("executeRawGraphQL 第 4 尾参 bearerToken 注入 Authorization 头", async () => {
+    it("executeRawGraphQL 第 3 参 bearerToken 注入 Authorization 头", async () => {
       const fetchMock = mockFetch({ data: { me: "ok" } });
       const transport = new GraphQLTransport({ url: "/graphql" });
 
-      await transport.executeRawGraphQL("{ me }", undefined, undefined, "tk");
+      await transport.executeRawGraphQL("{ me }", undefined, "tk");
 
       const headers = (fetchMock.mock.calls[0][1] as Record<string, unknown>).headers as Record<string, string>;
       expect(headers["Authorization"]).toBe("Bearer tk");
+    });
+  });
+
+  // ── v4.10.173: CallOptions (timeout normalization/cleanup/validation) ──
+  describe("CallOptions (v4.10.173)", () => {
+    it("rejects non-finite/non-positive/non-number timeoutMs before fetch", async () => {
+      const fetchSpy = vi.spyOn(globalThis, "fetch");
+      const transport = new GraphQLTransport({ url: "/graphql" });
+      for (const timeoutMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, "10" as unknown as number]) {
+        await expect(transport.execute({
+          field: "me", type: "query", timeoutMs,
+        })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it("clears timeout timer after success (fake timers getTimerCount=0)", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.spyOn(globalThis, "fetch").mockResolvedValue(
+          new Response(JSON.stringify({ data: { me: "ok" } }), { status: 200 }),
+        );
+        const transport = new GraphQLTransport({ url: "/graphql" });
+        const result = await transport.execute<{ me: string }>({
+          field: "me", type: "query", timeoutMs: 1000,
+        });
+        expect(result).toEqual({ me: "ok" });
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("clears timeout timer after timeout (fake timers getTimerCount=0)", async () => {
+      vi.useFakeTimers();
+      try {
+        const abortError = Object.assign(new Error("aborted"), { name: "AbortError" });
+        vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+          return new Promise<Response>((_resolve, reject) => {
+            const signal = init?.signal;
+            if (signal?.aborted) {
+              reject(abortError);
+              return;
+            }
+            signal?.addEventListener("abort", () => reject(abortError), { once: true });
+          });
+        });
+        const transport = new GraphQLTransport({ url: "/graphql" });
+        const promise = transport.execute({ field: "me", type: "query", timeoutMs: 50 });
+        const assertion = expect(promise).rejects.toMatchObject({ code: "TIMEOUT" });
+        await vi.advanceTimersByTimeAsync(50);
+        await assertion;
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("normalizes AbortSignal.timeout() (TimeoutError reason) to CANCELLED", async () => {
+      vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+        return new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          const rejectWithReason = (): void =>
+            reject(signal?.reason ?? Object.assign(new Error("aborted"), { name: "AbortError" }));
+          if (signal?.aborted) {
+            rejectWithReason();
+            return;
+          }
+          signal?.addEventListener("abort", rejectWithReason, { once: true });
+        });
+      });
+      const transport = new GraphQLTransport({ url: "/graphql" });
+      await expect(
+        transport.execute({ field: "me", type: "query", signal: AbortSignal.timeout(10) }),
+      ).rejects.toMatchObject({ code: "CANCELLED" });
+    });
+
+    it("normalizes string/custom abort reason to CANCELLED", async () => {
+      vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+        return new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          const rejectWithReason = (): void => reject(signal?.reason);
+          if (signal?.aborted) {
+            rejectWithReason();
+            return;
+          }
+          signal?.addEventListener("abort", rejectWithReason, { once: true });
+        });
+      });
+      const ac = new AbortController();
+      const transport = new GraphQLTransport({ url: "/graphql" });
+      const promise = transport.execute({ field: "me", type: "query", signal: ac.signal });
+      ac.abort("timeout");
+      await expect(promise).rejects.toMatchObject({ code: "CANCELLED" });
+    });
+
+    it("normalizes cancellation during response body read to CANCELLED", async () => {
+      const ac = new AbortController();
+      vi.spyOn(globalThis, "fetch").mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: () => {
+          ac.abort("late");
+          return Promise.reject(ac.signal.reason);
+        },
+      } as unknown as Response);
+      const transport = new GraphQLTransport({ url: "/graphql" });
+      await expect(
+        transport.execute({ field: "me", type: "query", signal: ac.signal }),
+      ).rejects.toMatchObject({ code: "CANCELLED" });
+    });
+
+    it("clears timer/listener when caller cancels during send (fake timers)", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+          return new Promise<Response>((_resolve, reject) => {
+            const signal = init?.signal;
+            const rejectWithReason = (): void => reject(signal?.reason);
+            if (signal?.aborted) {
+              rejectWithReason();
+              return;
+            }
+            signal?.addEventListener("abort", rejectWithReason, { once: true });
+          });
+        });
+        const removeSpy = vi.spyOn(AbortSignal.prototype, "removeEventListener");
+        const ac = new AbortController();
+        const transport = new GraphQLTransport({ url: "/graphql" });
+        const promise = transport.execute({
+          field: "me", type: "query", timeoutMs: 1000, signal: ac.signal,
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        ac.abort();
+        await expect(promise).rejects.toMatchObject({ code: "CANCELLED" });
+        expect(vi.getTimerCount()).toBe(0);
+        expect(removeSpy).toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("clears timer/listener when caller cancels during retry backoff (fake timers)", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status: 503 }));
+        const removeSpy = vi.spyOn(AbortSignal.prototype, "removeEventListener");
+        const ac = new AbortController();
+        const transport = new GraphQLTransport({
+          url: "/graphql",
+          retry: {
+            maxAttempts: 3,
+            baseDelaySeconds: 1,
+            maxDelaySeconds: 10,
+            jitter: false,
+            retryOn: ["SERVER_ERROR"],
+          },
+        });
+        const promise = transport.execute({
+          field: "me", type: "query", timeoutMs: 5000, signal: ac.signal,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        ac.abort();
+        await expect(promise).rejects.toMatchObject({ code: "CANCELLED" });
+        expect(vi.getTimerCount()).toBe(0);
+        expect(removeSpy).toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

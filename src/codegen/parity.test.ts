@@ -50,11 +50,18 @@ function parseBehavior(source: string): Behavior {
 
   const methods: Behavior["methods"] = {};
   const serviceRe = /export interface (\w+Service) \{([\s\S]*?)\n\}/g;
+  const OPTIONS_SUFFIX = ", options?: TkwfCallOptions";
   let sm: RegExpExecArray | null;
   while ((sm = serviceRe.exec(source)) !== null) {
     for (const line of sm[2].split(/\r?\n/)) {
       const mm = line.match(/^\s+(\w+)\(args\?: (.+)\): (ChainablePromise<.+>);$/);
-      if (mm) methods[mm[1]] = { args: mm[2], ret: mm[3] };
+      if (mm) {
+        const rawArgs = mm[2];
+        const args = rawArgs.endsWith(OPTIONS_SUFFIX)
+          ? rawArgs.slice(0, -OPTIONS_SUFFIX.length)
+          : rawArgs;
+        methods[mm[1]] = { args, ret: mm[3] };
+      }
     }
   }
 
@@ -185,9 +192,9 @@ describe("S1.4 parity guardrail (legacy ts-client.g.ts vs IR output)", () => {
     const { ir, ts } = await buildModernTs();
     expect(ir.errorCodes.filter((entry) => entry.category === "consumer")).toEqual([]);
     expect(ts).not.toContain("ContractErrorCodes");
-    expect(Buffer.byteLength(ts, "utf8")).toBe(8221);
+    expect(Buffer.byteLength(ts, "utf8")).toBe(8400);
     expect(createHash("sha256").update(ts, "utf8").digest("hex"))
-      .toBe("f31e7cdd45878455bd2cdb28caa2a6ec0abc213c8015074c7809cc5d116928f4");
+      .toBe("d2f978af03e8364d7d318ea85beeea857ab2c8ea6b11ec4bc3c7852d45ba69e9");
   });
 
   it("guardrail can go red (detects selection / method signature / query builder drift)", async () => {
@@ -205,8 +212,8 @@ describe("S1.4 parity guardrail (legacy ts-client.g.ts vs IR output)", () => {
 
     const badMethod = parseBehavior(
       ts.replace(
-        "listPaymentLogs(args?: ListPaymentLogsArgs): ChainablePromise<PaymentLog[]>;",
-        "listPaymentLogs(args?: ListPaymentLogsArgs): ChainablePromise<unknown>;",
+        "listPaymentLogs(args?: ListPaymentLogsArgs, options?: TkwfCallOptions): ChainablePromise<PaymentLog[]>;",
+        "listPaymentLogs(args?: ListPaymentLogsArgs, options?: TkwfCallOptions): ChainablePromise<unknown>;",
       ),
     );
     expect(behaviorDiff(legacy, badMethod).some((d) => d.startsWith("method signature changed: listPaymentLogs"))).toBe(true);

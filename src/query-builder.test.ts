@@ -28,7 +28,7 @@ import type {
 } from "./query-builder-types";
 import { PagedResponse as PagedResponseClass, AggregateFieldsBuilder, GroupBuilder } from "./query-builder-types";
 import { GraphQLTransport } from "./transport";
-import type { Transport } from "./transport";
+import type { Transport, TkwfCallOptions } from "./transport";
 
 // ── 模拟实体类型（codegen 应生成等价类型） ──
 
@@ -286,7 +286,7 @@ describe("QueryBuilder", () => {
 
   it("T16: toPageAsync returns PagedResponse with cursor cache", async () => {
     const transport = createMockTransport();
-    transport.executeRawGraphQL = vi.fn<[string, string?, AbortSignal?], any>().mockResolvedValue({
+    transport.executeRawGraphQL = vi.fn<[string, string?, string?, TkwfCallOptions?], any>().mockResolvedValue({
       mockEntity: {
         totalCount: 50,
         nodes: [{ id: 1 }, { id: 2 }],
@@ -311,7 +311,7 @@ describe("QueryBuilder", () => {
 
   it("T16b: missing/empty pageInfo leaves no cursor and nextPage fails loud", async () => {
     const transport = createMockTransport();
-    transport.executeRawGraphQL = vi.fn<[string, string?, AbortSignal?], any>().mockResolvedValue({
+    transport.executeRawGraphQL = vi.fn<[string, string?, string?, TkwfCallOptions?], any>().mockResolvedValue({
       mockEntity: { totalCount: 50, nodes: [{ id: 1 }] },
     });
     const qb = createQueryBuilder<MockEntity>("MockEntity", transport);
@@ -381,7 +381,7 @@ describe("QueryBuilder", () => {
 
   it("T22: nextPage/prevPage cursor management", async () => {
     const transport = createMockTransport();
-    transport.executeRawGraphQL = vi.fn<[string, string?, AbortSignal?], any>().mockResolvedValue({
+    transport.executeRawGraphQL = vi.fn<[string, string?, string?, TkwfCallOptions?], any>().mockResolvedValue({
       mockEntity: {
         totalCount: 50, nodes: [{ id: 1 }],
         pageInfo: { endCursor: "cursor_1", hasNextPage: true },
@@ -801,7 +801,7 @@ const count = await qb.countAsync();
 
   // V1.0.12（Oracle 代码审核 S1/M3）：JWT 会话 bearerToken 透传 + clone 继承
   describe("V1.0.12 JWT session bearerToken propagation", () => {
-    it("bearerToken 透传到 executeRawGraphQL 第 4 尾参", async () => {
+    it("bearerToken 透传到 executeRawGraphQL 第 3 参", async () => {
       const transport = createMockTransport();
       const qb = createQueryBuilder<MockEntity>("MockEntity", transport, "sk", undefined, "tk-bearer");
       (transport as unknown as { executeRawGraphQL: ReturnType<typeof vi.fn> }).executeRawGraphQL.mockResolvedValue({
@@ -813,8 +813,8 @@ const count = await qb.countAsync();
       expect(transport.executeRawGraphQL).toHaveBeenCalledWith(
         expect.stringContaining("mockEntity"),
         "sk",
-        undefined,
         "tk-bearer",
+        undefined,
       );
     });
 
@@ -824,6 +824,23 @@ const count = await qb.countAsync();
       const cloned = qb.clone() as unknown as { _bearerToken?: string };
 
       expect(cloned._bearerToken).toBe("tk-bearer");
+      void transport;
+    });
+
+    it("forwards TkwfCallOptions through QueryBuilder terminal methods", async () => {
+      const transport = createMockTransport();
+      vi.mocked(transport.executeRawGraphQL).mockResolvedValue({
+        mockEntity: { totalCount: 1, nodes: [] },
+      } as any);
+      const qb = createQueryBuilder<MockEntity>("MockEntity", transport, "sk", undefined, "tk-bearer");
+      const options = { timeoutMs: 250, tenantId: null, idempotencyKey: "q-key" };
+      await qb.toListAsync(options);
+      expect(transport.executeRawGraphQL).toHaveBeenCalledWith(
+        expect.stringContaining("mockEntity"),
+        "sk",
+        "tk-bearer",
+        options,
+      );
     });
   });
 

@@ -426,7 +426,7 @@ export function renderTsClient(ir: ContractIR): string {
     "// Do not edit manually. Regenerate from contract.ir.json (tkwf-contract emit).",
     `// contractHash: ${ir.contractHash}`,
     "",
-    'import type { ChainablePromise } from "@tkwf/tsclient";',
+    'import type { ChainablePromise, TkwfCallOptions } from "@tkwf/tsclient";',
     "",
     "// ===== Query Operations =====",
     "export const Query = {",
@@ -546,7 +546,7 @@ export function renderTsClient(ir: ContractIR): string {
         ? (op.returnListElemNonNull ? `${retType}[]` : `Array<${retType} | null>`)
         : retType;
 
-      lines.push(`  ${op.field}(args?: ${argsType}): ChainablePromise<${retTypeTs}>;`);
+      lines.push(`  ${op.field}(args?: ${argsType}, options?: TkwfCallOptions): ChainablePromise<${retTypeTs}>;`);
     }
     lines.push("}");
     lines.push("");

@@ -120,8 +120,14 @@ export class RestTransport extends BaseHttpTransport {
     bearerToken?: string;  // V1.0.12
     signal?: AbortSignal;
     selection?: string;
+    timeoutMs?: number;
+    tenantId?: number | string | null;
+    idempotencyKey?: string;
   }): Promise<T> {
-    const { field, type, variables, sessionKey, bearerToken, signal, selection } = operation;
+    const {
+      field, type, variables, sessionKey, bearerToken, signal, selection,
+      timeoutMs, tenantId, idempotencyKey,
+    } = operation;
 
     // Resolve URL path
     const urlPath = this.urlMap?.[field] ?? `${this.pathPrefix}/${field}`;
@@ -141,7 +147,12 @@ export class RestTransport extends BaseHttpTransport {
     if (method !== "GET" || getWithBody) headers["Content-Type"] = "application/json";
 
     const timestamp = new Date().toISOString();
-    const ctx: RequestContext = { field, type, variables, signal, timestamp };
+    const ctx: RequestContext = {
+      field, type, variables, signal, timestamp,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(tenantId !== undefined ? { tenantId } : {}),
+      ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+    };
 
     // Build URL and body
     let url: string;
@@ -169,12 +180,12 @@ export class RestTransport extends BaseHttpTransport {
     return this.executeHttp<T>({ url, method, headers, body }, ctx);
   }
 
-  // V4.9.20: QueryBuilder 是 GraphQL 专属能力，REST 模式不支持。
+  // V4.9.20 / v4.10.173: QueryBuilder 为 GraphQL 专属，REST 恒 fail-loud。
   async executeRawGraphQL<T>(
     _query: string,
     _sessionKey?: string,
-    _signal?: AbortSignal,
-    _bearerToken?: string,  // V1.0.12: 签名一致性（REST 不支持，恒抛）
+    _bearerToken?: string,
+    _options?: import("./transport").TkwfCallOptions,
   ): Promise<T> {
     throw new DomainClientError(
       "QueryBuilder is GraphQL-only; REST transport does not support executeRawGraphQL.",

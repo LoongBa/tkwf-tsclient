@@ -1,4 +1,4 @@
-import type { Transport } from "./transport";
+import type { Transport, TkwfCallOptions } from "./transport";
 import { ChainablePromise } from "./chainable";
 import { DomainClientError } from "./domain-client-error";
 
@@ -135,9 +135,9 @@ export class ServiceProxy {
               ? "mutation" as const
               : "query" as const;
             const variables = args[0] as Record<string, unknown> | undefined;
-            // args[1] is an optional options bag with { signal?, selection?, variableTypes? }
+            // args[1] is optional unified TkwfCallOptions (signal/timeoutMs/tenantId/idempotencyKey + TS selection/variableTypes).
             const options = args.length > 1 && typeof args[1] === "object" && args[1] !== null
-              ? (args[1] as { signal?: AbortSignal; selection?: string; variableTypes?: Record<string, string> })
+              ? (args[1] as TkwfCallOptions)
               : undefined;
             const sel = options?.selection ?? this.selectionMap?.[field];
             const variableTypes = options?.variableTypes ?? this.variableTypesMap?.[field];
@@ -154,6 +154,9 @@ export class ServiceProxy {
                     sessionKey: this.sessionKey ?? undefined,
                     bearerToken: this.bearerToken ?? undefined,  // V1.0.12: JWT 会话 Bearer 透传（M6）
                     signal: options?.signal,
+                    ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+                    ...(options?.tenantId !== undefined ? { tenantId: options.tenantId } : {}),
+                    ...(options?.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
                   })
                   .then((result) => {
                     // 解包 GraphQL `data` 字段键：execute() 返回 { [field]: 数据 }

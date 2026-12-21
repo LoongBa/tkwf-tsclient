@@ -2,7 +2,7 @@
 // codegen 为每个 Entity 生成继承 QueryBuilderBase 的子类（如 MerchantUserInfoQueryBuilder）。
 
 import { DomainClientError } from "./domain-client-error";
-import type { Transport } from "./transport";
+import type { Transport, TkwfCallOptions } from "./transport";
 import { PagedResponse, AggregateResponse, AggregateFieldsBuilder, GroupBuilder } from "./query-builder-types";
 import type { PredicateNode, SortNode, StringFieldOperators, NumberFieldOperators, DateFieldOperators, BooleanFieldOperators } from "./query-builder-types";
 
@@ -340,16 +340,16 @@ export abstract class QueryBuilderBase<
 
   // ── 执行 ──
 
-  async toListAsync(): Promise<TEntity[]> {
-    const result = await this.executeAsync<{ nodes?: TEntity[] }>();
+  async toListAsync(options?: TkwfCallOptions): Promise<TEntity[]> {
+    const result = await this.executeAsync<{ nodes?: TEntity[] }>(options);
     if (result && !Array.isArray(result.nodes)) {
       throw new Error(`QueryBuilder: expected 'nodes' array in GraphQL response for '${this.resolverField}'.`);
     }
     return result?.nodes ?? [];
   }
 
-  async toPageAsync(): Promise<PagedResponse<TEntity>> {
-    const raw = await this.executeAsync<Partial<PagedResponse<TEntity>>>();
+  async toPageAsync(options?: TkwfCallOptions): Promise<PagedResponse<TEntity>> {
+    const raw = await this.executeAsync<Partial<PagedResponse<TEntity>>>(options);
     if (!raw) {
       throw new Error(`QueryBuilder: GraphQL response missing resolver field '${this.resolverField}'.`);
     }
@@ -369,9 +369,9 @@ export abstract class QueryBuilderBase<
    * 仅获取记录数，不请求 nodes 字段。
    * 编译为 `query { resolver(first: 1, where: ...) { totalCount } }`。
    */
-  async countAsync(): Promise<number> {
+  async countAsync(options?: TkwfCallOptions): Promise<number> {
     const query = this.compileGraphQLCountMode();
-    const raw = await this.transport.executeRawGraphQL<Record<string, { totalCount: number }>>(query, this._sessionKey, undefined, this._bearerToken);
+    const raw = await this.transport.executeRawGraphQL<Record<string, { totalCount: number }>>(query, this._sessionKey, this._bearerToken, options);
     const result = raw?.[this.resolverField];
     if (result === undefined) {
       throw new Error(`QueryBuilder: GraphQL response missing resolver field '${this.resolverField}'. Available fields: ${raw ? Object.keys(raw).join(", ") : "none"}.`);
@@ -459,12 +459,12 @@ export abstract class QueryBuilderBase<
   }
 
   /** 执行聚合查询，返回 AggregateResponse。必须在 aggregate() 之后调用。 */
-  async toAggregateAsync(): Promise<AggregateResponse> {
+  async toAggregateAsync(options?: TkwfCallOptions): Promise<AggregateResponse> {
     if (!this._aggregateMode || !this._aggregateFields) {
       throw new Error("QueryBuilder: aggregate() must be called before toAggregateAsync().");
     }
     const query = this.compileGraphQLAggregateMode();
-    const raw = await this.transport.executeRawGraphQL<Record<string, AggregateResponse>>(query, this._sessionKey, undefined, this._bearerToken);
+    const raw = await this.transport.executeRawGraphQL<Record<string, AggregateResponse>>(query, this._sessionKey, this._bearerToken, options);
     const result = raw?.[`${this.resolverField}_aggregate`];
     if (result === undefined) {
       throw new Error(`QueryBuilder: GraphQL response missing aggregate resolver field '${this.resolverField}_aggregate'. Available fields: ${raw ? Object.keys(raw).join(", ") : "none"}.`);
@@ -480,9 +480,9 @@ export abstract class QueryBuilderBase<
 
   // ── 内部方法 ──
 
-  protected async executeAsync<T>(ct?: AbortSignal): Promise<T> {
+  protected async executeAsync<T>(options?: TkwfCallOptions): Promise<T> {
     const query = this.compileGraphQL();
-    const raw = await this.transport.executeRawGraphQL<Record<string, T>>(query, this._sessionKey, ct, this._bearerToken);
+    const raw = await this.transport.executeRawGraphQL<Record<string, T>>(query, this._sessionKey, this._bearerToken, options);
     const result = raw?.[this.resolverField];
     if (result === undefined) {
       throw new Error(`QueryBuilder: GraphQL response missing resolver field '${this.resolverField}'. Available fields: ${raw ? Object.keys(raw).join(", ") : "none"}.`);

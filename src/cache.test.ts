@@ -242,3 +242,99 @@ describe("enableRpcCache", () => {
     expect(defaults.queries?.gcTime).toBe(300_000);
   });
 });
+
+// ── v4.10.173: RpcCache tenant key + callOptions ────────────────────────────
+
+describe("v4.10.173 RpcCache tenant key and callOptions", () => {
+  it("omits tenant segment when no override (legacy 5-tuple unchanged)", () => {
+    const key = createRpcQueryKey("default", "sk-1", "getOrders", { page: 1 }, "id,name");
+    expect(key).toHaveLength(5);
+    expect(key).toEqual(["default", "sk-1", "getOrders", { page: 1 }, "id,name"]);
+  });
+
+  it("isolates call-level tenantId specific/suppress/blank in the key", () => {
+    const base = createRpcQueryKey("default", "sk-1", "getOrders", { page: 1 });
+    const tenantA = createRpcQueryKey("default", "sk-1", "getOrders", { page: 1 }, undefined, { tenantId: "tenant-a" });
+    const tenantB = createRpcQueryKey("default", "sk-1", "getOrders", { page: 1 }, undefined, { tenantId: "tenant-b" });
+    const trimmed = createRpcQueryKey("default", "sk-1", "getOrders", { page: 1 }, undefined, { tenantId: "  tenant-a  " });
+    const suppress = createRpcQueryKey("default", "sk-1", "getOrders", { page: 1 }, undefined, { tenantId: null });
+    const blank = createRpcQueryKey("default", "sk-1", "getOrders", { page: 1 }, undefined, { tenantId: "   " });
+    expect(tenantA).not.toEqual(base);
+    expect(tenantA).not.toEqual(tenantB);
+    expect(tenantA).toEqual(trimmed);
+    expect(suppress).not.toEqual(tenantA);
+    expect(suppress).toEqual(blank);
+    expect(tenantA).toHaveLength(6);
+  });
+
+  it("createRpcQueryFn forwards logical callOptions and combines both signals (OR + cleanup)", async () => {
+    let resolveExecute: ((value: unknown) => void) | undefined;
+    const execute = vi.fn().mockImplementation(
+      () => new Promise((resolve) => { resolveExecute = resolve; }),
+    );
+    const transport = { execute } as unknown as Transport;
+    const ctxController = new AbortController();
+    const optController = new AbortController();
+    const removeSpy = vi.spyOn(AbortSignal.prototype, "removeEventListener");
+    try {
+      const fn = createRpcQueryFn({
+        scenario: "default",
+        field: "getOrders",
+        variables: { page: 1 },
+        selection: "id",
+        transport,
+        getSessionKey: () => "sk-1",
+        callOptions: {
+          signal: optController.signal,
+          timeoutMs: 500,
+          tenantId: "tenant-a",
+          idempotencyKey: "key-1",
+        },
+      });
+      const pending = fn({ signal: ctxController.signal });
+      const arg = execute.mock.calls[0][0] as Record<string, unknown>;
+      expect(arg).toMatchObject({
+        field: "getOrders",
+        type: "query",
+        variables: { page: 1 },
+        selection: "id",
+        sessionKey: "sk-1",
+        timeoutMs: 500,
+        tenantId: "tenant-a",
+        idempotencyKey: "key-1",
+      });
+      const combined = arg.signal as AbortSignal;
+      expect(combined).toBeInstanceOf(AbortSignal);
+      expect(combined).not.toBe(ctxController.signal);
+      expect(combined).not.toBe(optController.signal);
+      expect(combined.aborted).toBe(false);
+      // EITHER source aborting aborts the combined signal while in flight (no silent drop)
+      optController.abort();
+      expect(combined.aborted).toBe(true);
+      resolveExecute?.({ id: 1 });
+      await expect(pending).resolves.toEqual({ id: 1 });
+      expect(removeSpy).toHaveBeenCalled();
+    } finally {
+      removeSpy.mockRestore();
+    }
+  });
+
+  it("ctx.signal alone remains the same signal; callOptions.signal alone is forwarded", async () => {
+    const transport1 = { execute: vi.fn().mockResolvedValue({}) } as unknown as Transport;
+    const c1 = new AbortController();
+    const fn1 = createRpcQueryFn({
+      scenario: "s", field: "f", transport: transport1, getSessionKey: () => null,
+    });
+    await fn1({ signal: c1.signal });
+    expect((transport1.execute as ReturnType<typeof vi.fn>).mock.calls[0][0].signal).toBe(c1.signal);
+
+    const transport2 = { execute: vi.fn().mockResolvedValue({}) } as unknown as Transport;
+    const c2 = new AbortController();
+    const fn2 = createRpcQueryFn({
+      scenario: "s", field: "f", transport: transport2, getSessionKey: () => null,
+      callOptions: { signal: c2.signal },
+    });
+    await fn2({});
+    expect((transport2.execute as ReturnType<typeof vi.fn>).mock.calls[0][0].signal).toBe(c2.signal);
+  });
+});
