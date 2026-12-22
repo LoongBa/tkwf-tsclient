@@ -70,6 +70,11 @@ describe("S1.3 TS client emitter (IR only)", () => {
 
     // QueryBuilder 来自 IR（resolverField/defaultFields/fields）
     expect(ts).toContain("export interface PaymentLogFields {");
+    expect(ts).toContain("  status: EnumFieldOperators<PaymentLogFields>;");
+    expect(ts).toContain("  remark: StringFieldOperators<PaymentLogFields>;");
+    expect(ts).toContain("  StringFieldOperators, NumberFieldOperators, EnumFieldOperators,");
+    expect(ts).toContain('      status: "@tkwf/enum",');
+    expect(ts).toContain('      remark: "String",');
     expect(ts).toContain('return ["id", "amount", "paymentTime", "status", "remark", "tags"];');
     expect(ts).toContain('registerQueryBuilder("PaymentLog"');
 

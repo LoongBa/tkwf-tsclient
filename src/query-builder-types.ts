@@ -36,6 +36,37 @@ export interface StringFieldOperators<TFields = any> {
   nendsWith(val: string): PredicateNode<TFields>;
 }
 
+// v4.10.179: 枚举过滤原始 GraphQL 字面量（无引号 token）。
+// 当前仅枚举值使用（`enum` → GraphQL Name 原样输出）；`decimal` 为 v4.10.180 F1 预留。
+export type GraphQLRawLiteralKind = "enum" | "decimal";
+
+/** v4.10.179: QueryBuilder 字段代理元数据标记——枚举字段家族（生成物在 createFieldsProxyFrom 元数据中使用）。 */
+export const ENUM_META_TYPE = "@tkwf/enum";
+
+export class GraphQLRawLiteral {
+  readonly kind: GraphQLRawLiteralKind;
+  readonly value: string;
+
+  constructor(kind: GraphQLRawLiteralKind, value: string) {
+    this.kind = kind;
+    this.value = value;
+  }
+}
+
+/**
+ * v4.10.179: 枚举字段操作符（由 emitter 按 IR `operatorFamily === "enum"` 生成）。
+ * 有意收窄（破坏性）：不含 contains/startsWith/endsWith/ncontains/nstartsWith/nendsWith；
+ * eq/neq/in/nin 包装前校验 GraphQL Name，非法值在 `where()` 构造谓词时即抛 `INVALID_ARGUMENT`。
+ */
+export interface EnumFieldOperators<TFields = any> {
+  eq(val: string): PredicateNode<TFields>;
+  neq(val: string): PredicateNode<TFields>;
+  in(val: string[]): PredicateNode<TFields>;
+  nin(val: string[]): PredicateNode<TFields>;
+  isNull(): PredicateNode<TFields>;
+  isNotNull(): PredicateNode<TFields>;
+}
+
 export interface NumberFieldOperators<TFields = any> {
   eq(val: number): PredicateNode<TFields>;
   neq(val: number): PredicateNode<TFields>;

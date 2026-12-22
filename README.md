@@ -8,6 +8,8 @@ TypeScript Domain 客户端 SDK，为 [TKWF](https://github.com/LoongBa/TKW.Fram
 > **v4.10.174**: `@tkwf/tsclient` **1.5.0** — REST metadata consumption from contract IR: generated `restOperations` (`TkwfRestOperationMeta`) drives `RestTransport` (method/route placeholders/module prefix/bindings); new `restOperations` + `restModulePrefixes` options on `RestTransport`/`DomainHostClient`; **breaking**: missing REST metadata now fails loud `INVALID_ARGUMENT` (no implicit `{pathPrefix}/{field}` fallback), `explicitBodyQueries`/`restExplicitBodyQueries` removed (GET/HEAD + non-empty body fails loud; fetch rejects GET bodies), `IsBodyWrapper=true` and multi-Body fail loud; explicit `urlMap` escape hatch still kept (meta path override still uses meta method/bindings/Query; legacy no-meta escape keeps old behavior). Dart manifest gains `restOperations`, ArkTS manifest gains structured `restOperations`; Dart/ArkTS runtimes stay fail-loud.
 >
 > **v4.10.173**: `@tkwf/tsclient` **1.4.0** — unified per-call `TkwfCallOptions` (`signal` / `timeoutMs` / `tenantId` 三态 / `idempotencyKey` + TS `selection`/`variableTypes` 超集)。`ServiceProxy` 第二参数与生成服务接口 `options?: TkwfCallOptions`；`QueryBuilder` 终态方法（`toListAsync`/`toPageAsync`/`countAsync`/`toAggregateAsync`）增 `options?`；**破坏性**：`Transport.executeRawGraphQL` 位置 `signal` 已删除，签名改为 `(query, sessionKey?, bearerToken?, options?)`（`@tkwf/tsclient-mock` 同步 1.5.0）；`RpcQueryKey` 在调用级 `tenantId` 覆盖时追加租户段；`cross-sdk-vectors.json` `fixtureVersion: 3`。
+>
+> **v4.10.179**: `@tkwf/tsclient` **1.5.1** — enum filter literal compliance: generated enum fields use `EnumFieldOperators<TFields>` with `"@tkwf/enum"` proxy metadata; `eq/neq/in/nin` validate GraphQL Name at `where()` predicate construction and compile to bare (unquoted) GraphQL tokens via `GraphQLRawLiteral`; invalid names and unknown `GraphQLRawLiteral.kind` fail loud `INVALID_ARGUMENT` (construction / `formatScalar` second validation); plain string fields stay quoted. **Breaking**: enum field operators narrowed to `EnumFieldOperators` (`contains/startsWith/endsWith/ncontains/nstartsWith/nendsWith` removed — regenerate codegen; old calls on enum fields fail to compile). `cross-sdk-vectors.json` `fixtureVersion: 4` (`enumFields: ["status"]`, bare enum in-list / invalid-name / string-stays-quoted cases).
 
 ---
 
@@ -408,7 +410,7 @@ Tkwf.configure("default", {
 - `tkwf-contract emit-arkts --ir .TKWF/{域}/contract.ir.json --out <dir> [--check]`（共享 IR → ArkTS 契约 9 文件：`enums/models/inputs/operations/services/query_builders/api/manifest/Index.ets`；目录逐字节门禁 + 只清带本生成器 marker 过期文件；不读 `--config`）；
 - `tkwf-contract emit-arkts-error-codes --error-codes contracts/error-codes.json --out <file> [--check]`（ArkTS `TkwfServerErrorCodes` 生成，`clientOnly` 不进 `serverCodeMap`）。
 
-**消费方开放业务码（v4.10.172）**：`tkwf-codegen.json` 的 `errorCodes` 声明须为 `SCREAMING_SNAKE_CASE`（长度 ≤128、唯一，且不得与框架 16 码或客户端规范码 `AUTH_EXPIRED/SERVER_ERROR/TIMEOUT/CANCELLED/RATE_LIMITED/UNKNOWN/INVALID_ARGUMENT/EXTERNAL_LOGIN_FAILED/JWT_SESSION_INVALID` 冲突）；非字符串/空白/非法/重复/冲突由 `extract` fail-loud，源 `error-codes.json` 内部 `name`/`code` 重复亦在 `extract` fail-loud。声明非空时 `emit` 在 `ts-client.g.ts` 输出 `ContractErrorCodes`（PascalCase 属性、code ASCII 升序、值类型 `string`，如 `ContractErrorCodes.RoleDenied`）；派生名冲突/顶层符号冲突 fail-loud；未声明时不输出（parity 测试以 SHA-256 冻结基线锁定既有产物字节不变）。`cross-sdk-vectors.json` 自 v4.10.172 为 `fixtureVersion: 2`（新增 `events`/`retry` 向量，三端字节一致）。
+**消费方开放业务码（v4.10.172）**：`tkwf-codegen.json` 的 `errorCodes` 声明须为 `SCREAMING_SNAKE_CASE`（长度 ≤128、唯一，且不得与框架 16 码或客户端规范码 `AUTH_EXPIRED/SERVER_ERROR/TIMEOUT/CANCELLED/RATE_LIMITED/UNKNOWN/INVALID_ARGUMENT/EXTERNAL_LOGIN_FAILED/JWT_SESSION_INVALID` 冲突）；非字符串/空白/非法/重复/冲突由 `extract` fail-loud，源 `error-codes.json` 内部 `name`/`code` 重复亦在 `extract` fail-loud。声明非空时 `emit` 在 `ts-client.g.ts` 输出 `ContractErrorCodes`（PascalCase 属性、code ASCII 升序、值类型 `string`，如 `ContractErrorCodes.RoleDenied`）；派生名冲突/顶层符号冲突 fail-loud；未声明时不输出（parity 测试以 SHA-256 冻结基线锁定既有产物字节不变）。`cross-sdk-vectors.json` 自 v4.10.172 起新增 `events`/`retry` 向量（三端字节一致）；当前为 `fixtureVersion: 4`（v4.10.179：`queryBuilder.enumFields` 与枚举字面量用例，详见上文「QueryBuilder 枚举过滤字面量」）。
 
 消费端 `scripts/gen-ts-client.ts` 应是薄封装；`operationKinds` 等直接从 `ts-client.g.ts` 导入展开，不再手写派生。旧 `src/codegen` 深链与 `graphql-api-doc.ts` 已移除。
 
@@ -459,6 +461,23 @@ await Tkwf.User.Query<Order>("Order").toListAsync({ timeoutMs: 5000, tenantId: n
 - 租户优先级：调用级 > provider > host 静态；`RpcQueryKey` 仅在调用级 `tenantId` 指定时追加 tenant 段（环境级租户须按会话固定，运行期修改 host 租户需手动 `clearSession`）。
 - 宿主便捷方法（`DomainClientUser.loginByPassword` 等）保留既有 `signal` 参数，本轮无 `timeoutMs/tenantId` 选项；`AbortSignal.timeout()` 属调用方取消，映射 `CANCELLED` 而非 `TIMEOUT`。
 - `createRpcQueryFn` 透传 `RpcQueryOptions.callOptions`（逻辑四字段，`selection`/`variableTypes` 保持顶层单源），`ctx.signal` 与 `callOptions.signal` 任一取消即取消（cleanup 在 finally）。
+
+### QueryBuilder 枚举过滤字面量（v4.10.179）
+
+```typescript
+// 生成契约中枚举字段操作符为 EnumFieldOperators<XFields>（meta 标记 "@tkwf/enum"）
+const query = await Tkwf.User.Query<Order>("Order")
+  .where(o => o.status.eq("Active"))
+  .where(o => o.status.in(["Active", "Pending"]))
+  .toListAsync();
+// 编译：where: { status: { eq: Active } } / where: { status: { in: [Active, Pending] } }（无引号）
+```
+
+- 枚举字段 `eq/neq/in/nin` 将值包装为 `GraphQLRawLiteral("enum", value)` 并输出**无引号** GraphQL 标识符；值在 **`where()` 回调构造谓词阶段**按 GraphQL Name `^[_A-Za-z][_0-9A-Za-z]*$` 校验，非法（如 `"Bad-Name"`、`"1Active"`、空串）立即抛 `DomainClientError`（`code: "INVALID_ARGUMENT"`，消息含 `invalid GraphQL enum literal`），不等编译/发送；`formatScalar` 保留同规则二次校验，`GraphQLRawLiteral` 未知 `kind` 直接 `INVALID_ARGUMENT`（不落 `String(value)` 兜底）。
+- 普通 `String` 字段不受影响：`userName.eq("Active")` 仍输出 `userName: { eq: "Active" }`（带引号）；仅显式枚举字段走裸字面量。
+- **破坏性（重跑 codegen 后生效）**：枚举字段操作符由 `StringFieldOperators` 收窄为 `EnumFieldOperators<TFields>`（仅 `eq/neq/in/nin/isNull/isNotNull`）；旧代码若在枚举字段调用 `contains/startsWith/endsWith/ncontains/nstartsWith/nendsWith` 将编译失败（这些操作符对枚举无服务端语义）。请重新生成契约并修正此类调用。
+- 导出：`@tkwf/tsclient` 导出 `EnumFieldOperators`（type）、`GraphQLRawLiteral`、`GraphQLRawLiteralKind`、`createEnumOps`、`ENUM_META_TYPE`（`"@tkwf/enum"`）；`GraphQLRawLiteral.kind` 的 `"decimal"` 为 v4.10.180 F1 Decimal 单源化预留（本轮仅校验十进制数字格式，不改变 Decimal 运行时契约）。
+- 共享夹具 `cross-sdk-vectors.json` 当前为 `fixtureVersion: 4`：`queryBuilder.enumFields: ["status"]`，`full chain`/`count mode` 期望 `status: { eq: Active }`；新增 `enum in list`（`[Active, Pending]`）、非法名 `"Bad-Name"` → `expectedError.code: "INVALID_ARGUMENT"`（`where` 阶段抛）、普通字符串 `"Active"` 仍带引号三个用例；三端副本保持字节一致。
 
 ### 从存储恢复会话（`GetUser`）
 

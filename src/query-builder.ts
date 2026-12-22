@@ -3,15 +3,66 @@
 
 import { DomainClientError } from "./domain-client-error";
 import type { Transport, TkwfCallOptions } from "./transport";
-import { PagedResponse, AggregateResponse, AggregateFieldsBuilder, GroupBuilder } from "./query-builder-types";
-import type { PredicateNode, SortNode, StringFieldOperators, NumberFieldOperators, DateFieldOperators, BooleanFieldOperators } from "./query-builder-types";
+import { PagedResponse, AggregateResponse, AggregateFieldsBuilder, GroupBuilder, GraphQLRawLiteral, ENUM_META_TYPE } from "./query-builder-types";
+import type { PredicateNode, SortNode, StringFieldOperators, NumberFieldOperators, DateFieldOperators, BooleanFieldOperators, EnumFieldOperators } from "./query-builder-types";
+
+export { ENUM_META_TYPE };
 
 // ── 操作符工厂（v1.0.5 从 codegen 产物迁移至 SDK） ──
 
 export function dummyAsc(this: SortNode): SortNode { return { field: this.field, isDesc: false, asc: this.asc, desc: this.desc }; }
 export function dummyDesc(this: SortNode): SortNode { return { field: this.field, isDesc: true, asc: this.asc, desc: this.desc }; }
 
+const GRAPHQL_ENUM_NAME_PATTERN = /^[_A-Za-z][_0-9A-Za-z]*$/;
+const GRAPHQL_DECIMAL_LITERAL_PATTERN = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+function invalidEnumLiteralError(field: string, operator: string, value: unknown, index?: number): DomainClientError {
+  const position = index === undefined ? `${field}.${operator}` : `${field}.${operator}[${index}]`;
+  return new DomainClientError(
+    `QueryBuilder: invalid GraphQL enum literal ${JSON.stringify(value)} for '${position}' (must match GraphQL Name ${GRAPHQL_ENUM_NAME_PATTERN}).`,
+    "INVALID_ARGUMENT",
+  );
+}
+
+/** v4.10.179: 构造期校验并包装枚举原始字面量（在 where 回调构造谓词阶段即 fail-loud）。 */
+function wrapEnumLiteral(field: string, operator: string, value: unknown, index?: number): GraphQLRawLiteral {
+  if (typeof value !== "string" || !GRAPHQL_ENUM_NAME_PATTERN.test(value)) {
+    throw invalidEnumLiteralError(field, operator, value, index);
+  }
+  return new GraphQLRawLiteral("enum", value);
+}
+
+/** v4.10.179: 编译阶段二次校验并输出无引号 GraphQL 原始字面量（enum/decimal；未知 kind 硬失败）。 */
+function formatRawLiteral(literal: GraphQLRawLiteral): string {
+  const { kind, value } = literal;
+  if (kind === "enum") {
+    if (typeof value !== "string" || !GRAPHQL_ENUM_NAME_PATTERN.test(value)) {
+      throw new DomainClientError(
+        `QueryBuilder: invalid GraphQL enum literal ${JSON.stringify(value)} (must match GraphQL Name ${GRAPHQL_ENUM_NAME_PATTERN}).`,
+        "INVALID_ARGUMENT",
+      );
+    }
+    return value;
+  }
+  if (kind === "decimal") {
+    if (typeof value !== "string" || !GRAPHQL_DECIMAL_LITERAL_PATTERN.test(value)) {
+      throw new DomainClientError(
+        `QueryBuilder: invalid GraphQL decimal literal ${JSON.stringify(value)} (must match decimal number syntax).`,
+        "INVALID_ARGUMENT",
+      );
+    }
+    return value;
+  }
+  throw new DomainClientError(
+    `QueryBuilder: unsupported GraphQLRawLiteral kind ${JSON.stringify(kind)} (expected "enum" or "decimal").`,
+    "INVALID_ARGUMENT",
+  );
+}
+
 export function createOperators<TFields>(field: string, gqlType: string, proxy: TFields): any {
+  if (gqlType === ENUM_META_TYPE) {
+    return createEnumOps(field, proxy);
+  }
   switch (gqlType) {
     case "String": case "ID": case "Url": case "UUID":
       return createStringOps(field, proxy);
@@ -24,6 +75,37 @@ export function createOperators<TFields>(field: string, gqlType: string, proxy: 
     default:
       return createStringOps(field, proxy);
   }
+}
+
+/**
+ * v4.10.179: 枚举字段操作符（eq/neq/in/nin 包装 GraphQLRawLiteral；校验发生在谓词构造时）。
+ * 有意破坏性：不含字符串专属操作符（contains/startsWith/endsWith/ncontains/nstartsWith/nendsWith）。
+ */
+export function createEnumOps<TFields>(field: string, proxy: TFields): EnumFieldOperators<TFields> {
+  const single = (operator: string, value: string): LeafNode<TFields> =>
+    new LeafNode<TFields>(field, operator, wrapEnumLiteral(field, operator, value), proxy);
+  const list = (operator: string, values: string[]): LeafNode<TFields> => {
+    if (!Array.isArray(values)) {
+      throw new DomainClientError(
+        `QueryBuilder: invalid GraphQL enum literal list for '${field}.${operator}' (expected string array).`,
+        "INVALID_ARGUMENT",
+      );
+    }
+    return new LeafNode<TFields>(
+      field,
+      operator,
+      values.map((value, index) => wrapEnumLiteral(field, operator, value, index)),
+      proxy,
+    );
+  };
+  return {
+    eq: (v: string) => single("eq", v),
+    neq: (v: string) => single("neq", v),
+    in: (v: string[]) => list("in", v),
+    nin: (v: string[]) => list("nin", v),
+    isNull: () => new LeafNode<TFields>(field, "eq", null, proxy),
+    isNotNull: () => new LeafNode<TFields>(field, "neq", null, proxy),
+  };
 }
 
 export function createStringOps<TFields>(field: string, proxy: TFields): StringFieldOperators<TFields> {
@@ -532,11 +614,18 @@ export abstract class QueryBuilderBase<
     const parts: string[] = [];
     for (const [key, value] of Object.entries(condition)) {
       if (value === undefined) continue;
-      if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+      // v4.10.179: 原始字面量必须先于嵌套 where 对象分支识别（enum 值不加引号）。
+      if (value instanceof GraphQLRawLiteral) {
+        parts.push(`${key}: ${QueryBuilderBase.formatScalar(value)}`);
+      } else if (value !== null && typeof value === "object" && !Array.isArray(value)) {
         parts.push(`${key}: ${QueryBuilderBase.toHCWhereCondition(value as object)}`);
       } else if (Array.isArray(value)) {
         const items = value.map(v =>
-          v !== null && typeof v === "object" ? QueryBuilderBase.toHCWhereCondition(v as object) : QueryBuilderBase.formatScalar(v),
+          v instanceof GraphQLRawLiteral
+            ? QueryBuilderBase.formatScalar(v)
+            : v !== null && typeof v === "object"
+              ? QueryBuilderBase.toHCWhereCondition(v as object)
+              : QueryBuilderBase.formatScalar(v),
         );
         parts.push(`${key}: [${items.join(", ")}]`);
       } else {
@@ -547,6 +636,9 @@ export abstract class QueryBuilderBase<
   }
 
   protected static formatScalar(value: unknown): string {
+    if (value instanceof GraphQLRawLiteral) {
+      return formatRawLiteral(value);
+    }
     if (value === null || value === undefined) return "null";
     if (typeof value === "string") return JSON.stringify(value);
     if (typeof value === "boolean") return value ? "true" : "false";

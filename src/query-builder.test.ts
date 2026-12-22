@@ -11,24 +11,28 @@ import {
   LeafNode,
   createOperators,
   createStringOps,
+  createEnumOps,
   createNumberOps,
   createDateOps,
   createBooleanOps,
   dummyAsc,
   dummyDesc,
+  ENUM_META_TYPE,
 } from "./query-builder";
 import type {
   PredicateNode,
   StringFieldOperators,
+  EnumFieldOperators,
   NumberFieldOperators,
   DateFieldOperators,
   BooleanFieldOperators,
   SortNode,
   PagedResponse,
 } from "./query-builder-types";
-import { PagedResponse as PagedResponseClass, AggregateFieldsBuilder, GroupBuilder } from "./query-builder-types";
+import { PagedResponse as PagedResponseClass, AggregateFieldsBuilder, GroupBuilder, GraphQLRawLiteral } from "./query-builder-types";
 import { GraphQLTransport } from "./transport";
 import type { Transport, TkwfCallOptions } from "./transport";
+import { DomainClientError } from "./domain-client-error";
 
 // ── 模拟实体类型（codegen 应生成等价类型） ──
 
@@ -46,7 +50,7 @@ interface MockEntity {
 interface MockEntityFields {
   id: NumberFieldOperators<MockEntityFields>;
   userName: StringFieldOperators<MockEntityFields>;
-  status: StringFieldOperators<MockEntityFields>;
+  status: EnumFieldOperators<MockEntityFields>;
   amount: NumberFieldOperators<MockEntityFields>;
   createTime: DateFieldOperators<MockEntityFields>;
   isDeleted: BooleanFieldOperators<MockEntityFields>;
@@ -82,10 +86,15 @@ class MockEntityQueryBuilder extends QueryBuilderBase<
 
   protected createFieldsProxy(): MockEntityFields {
     return this.createFieldsProxyFrom<MockEntityFields>({
-      id: "Long", userName: "String", status: "String",
+      id: "Long", userName: "String", status: ENUM_META_TYPE,
       amount: "Decimal", createTime: "DateTime", isDeleted: "Boolean",
     });
   }
+}
+
+// 枚举原始字面量期望 helper（v4.10.179）
+function enumLit(value: string): GraphQLRawLiteral {
+  return new GraphQLRawLiteral("enum", value);
 }
 
 // ── Mock QueryBuilder 已在 beforeEach 中注册（配合 resetQueryBuilderRegistry 隔离测试） ──
@@ -138,7 +147,7 @@ describe("QueryBuilder", () => {
     const qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
     qb.where(x => x.status.eq("Active")).where(x => x.amount.gt(100));
     expect(qb["_filters"]).toEqual([
-      { status: { eq: "Active" } },
+      { status: { eq: enumLit("Active") } },
       { amount: { gt: 100 } },
     ]);
   });
@@ -147,7 +156,7 @@ describe("QueryBuilder", () => {
     const qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
     qb.where(x => x.userName.eq("admin").and(x => x.status.eq("Active")));
     expect(qb["_filters"]).toEqual([
-      { and: [{ userName: { eq: "admin" } }, { status: { eq: "Active" } }] },
+      { and: [{ userName: { eq: "admin" } }, { status: { eq: enumLit("Active") } }] },
     ]);
   });
 
@@ -155,7 +164,7 @@ describe("QueryBuilder", () => {
     const qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
     qb.where(x => x.status.eq("Active").or(x => x.status.eq("Pending")));
     expect(qb["_filters"]).toEqual([
-      { or: [{ status: { eq: "Active" } }, { status: { eq: "Pending" } }] },
+      { or: [{ status: { eq: enumLit("Active") } }, { status: { eq: enumLit("Pending") } }] },
     ]);
   });
 
@@ -259,7 +268,7 @@ describe("QueryBuilder", () => {
     qb.page(1, 20);
     const query = qb["compileGraphQL"]();
     expect(query).toContain("mockEntity(first: 20");
-    expect(query).toContain("where: { status: { eq: \"Active\" } }");
+    expect(query).toContain("where: { status: { eq: Active } }");
     expect(query).toContain("order: { createTime: DESC }");
     expect(query).toContain("nodes { id userName }");
   });
@@ -367,7 +376,7 @@ describe("QueryBuilder", () => {
 
   it("T20: deep nesting (3+ levels AND/OR)", () => {
     const qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
-    qb.where(x => x.userName.eq("1").and(x => x.status.eq("2")).and(x => x.createTime.eq("3")));
+    qb.where(x => x.userName.eq("1").and(x => x.status.eq("Pending")).and(x => x.createTime.eq("3")));
     expect(qb["_filters"].length).toBe(1);
     const filter = qb["_filters"][0] as any;
     expect(filter.and).toHaveLength(3);
@@ -475,6 +484,15 @@ describe("QueryBuilder", () => {
       "status", "String", {} as MockEntityFields,
     ) as StringFieldOperators<MockEntityFields>;
     expect(routed.eq("Active").toFilter()).toEqual({ status: { eq: "Active" } });
+    // v4.10.179: @tkwf/enum 标记路由到 EnumFieldOperators（原始字面量）
+    const routedEnum = createOperators<MockEntityFields>(
+      "status", ENUM_META_TYPE, {} as MockEntityFields,
+    ) as EnumFieldOperators<MockEntityFields>;
+    expect(routedEnum.eq("Active").toFilter()).toEqual({ status: { eq: enumLit("Active") } });
+    const directEnumOps = createEnumOps<MockEntityFields>("status", {} as MockEntityFields);
+    expect(directEnumOps.in(["Active", "Pending"]).toFilter()).toEqual({
+      status: { in: [enumLit("Active"), enumLit("Pending")] },
+    });
     // dummyAsc/dummyDesc 为纯函数，返回新的 SortNode
     expect(typeof dummyAsc).toBe("function");
     expect(typeof dummyDesc).toBe("function");
@@ -535,7 +553,7 @@ describe("QueryBuilder", () => {
     qb.where(x => x.status.eq("Active"));
     const query = qb["compileGraphQLCountMode"]();
     expect(query).toBe(
-      'query { mockEntity(first: 1 where: { status: { eq: "Active" } }) { totalCount } }',
+      'query { mockEntity(first: 1 where: { status: { eq: Active } }) { totalCount } }',
     );
   });
 
@@ -579,14 +597,14 @@ const count = await qb.countAsync();
     const qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
     qb.whereGroup(g => g.and(f => f.status.eq("Active")).and(f => f.amount.gt(100)));
     expect(qb["_filters"]).toEqual([
-      { and: [{ status: { eq: "Active" } }, { amount: { gt: 100 } }] },
+      { and: [{ status: { eq: enumLit("Active") } }, { amount: { gt: 100 } }] },
     ]);
   });
 
   it("T39: whereGroup with single predicate is flattened", () => {
     const qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
     qb.whereGroup(g => g.and(f => f.status.eq("Active")));
-    expect(qb["_filters"]).toEqual([{ status: { eq: "Active" } }]);
+    expect(qb["_filters"]).toEqual([{ status: { eq: enumLit("Active") } }]);
   });
 
   it("T40: whereGroup empty group produces no filter", () => {
@@ -600,7 +618,7 @@ const count = await qb.countAsync();
     qb.where(x => x.status.eq("Active"));
     qb.whereGroup(g => g.and(f => f.amount.gt(100)).and(f => f.amount.lt(200)));
     expect(qb["_filters"]).toEqual([
-      { status: { eq: "Active" } },
+      { status: { eq: enumLit("Active") } },
       { and: [{ amount: { gt: 100 } }, { amount: { lt: 200 } }] },
     ]);
   });
@@ -619,7 +637,7 @@ const count = await qb.countAsync();
     qb.orderBy(x => x.id.asc());
     qb.select({ id: true });
 
-    expect(cloned["_filters"]).toEqual([{ status: { eq: "Active" } }]);
+    expect(cloned["_filters"]).toEqual([{ status: { eq: enumLit("Active") } }]);
     expect(cloned["_sorts"]).toEqual([{ field: "createTime", desc: true }]);
     expect(cloned["_fields"]).toEqual(["id", "userName"]);
     // 原查询已变化
@@ -707,7 +725,7 @@ const count = await qb.countAsync();
     qb.where(x => x.status.eq("Active"));
     qb.aggregate(a => a.sum(f => f.amount).count());
     const query = qb["compileGraphQLAggregateMode"]();
-    expect(query).toContain('where: { status: { eq: "Active" } }');
+    expect(query).toContain('where: { status: { eq: Active } }');
   });
 
   it("T51: toAggregateAsync returns AggregateResponse", async () => {
@@ -787,7 +805,7 @@ const count = await qb.countAsync();
     qb.aggregate(a => a.count());
     const query = qb["compileGraphQLAggregateMode"]();
     expect(query).toBe(
-      'query { mockEntity_aggregate(where: { status: { eq: "Active" } }) { _count } }',
+      'query { mockEntity_aggregate(where: { status: { eq: Active } }) { _count } }',
     );
   });
 
@@ -797,6 +815,132 @@ const count = await qb.countAsync();
     expect(mod.AggregateResponse).toBeDefined();
     expect(mod.AggregateFieldsBuilder).toBeDefined();
     expect(mod.GroupBuilder).toBeDefined();
+  });
+
+  // ── v4.10.179: 枚举过滤原始 GraphQL 字面量 ──
+
+  describe("v4.10.179 enum raw literals (EnumFieldOperators)", () => {
+    function captureThrow(fn: () => unknown): unknown {
+      try {
+        fn();
+      } catch (error) {
+        return error;
+      }
+      return undefined;
+    }
+
+    it("enum operators wrap GraphQLRawLiteral and compile bare GraphQL tokens (eq/neq/in/nin/isNull/isNotNull)", () => {
+      const qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
+      qb.where(x => x.status.eq("Active"));
+      expect(qb["_filters"]).toEqual([{ status: { eq: enumLit("Active") } }]);
+      expect(qb["compileGraphQL"]()).toContain("where: { status: { eq: Active } }");
+      expect(qb["compileGraphQL"]()).not.toContain('"Active"');
+
+      const neqQb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
+      neqQb.where(x => x.status.neq("Pending"));
+      expect(neqQb["_filters"]).toEqual([{ status: { neq: enumLit("Pending") } }]);
+      expect(neqQb["compileGraphQL"]()).toContain("where: { status: { neq: Pending } }");
+
+      const inQb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
+      inQb.where(x => x.status.in(["Active", "Pending"]));
+      expect(inQb["_filters"]).toEqual([
+        { status: { in: [enumLit("Active"), enumLit("Pending")] } },
+      ]);
+      expect(inQb["compileGraphQL"]()).toContain("where: { status: { in: [Active, Pending] } }");
+
+      const ninQb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
+      ninQb.where(x => x.status.nin(["Active"]));
+      expect(ninQb["compileGraphQL"]()).toContain("where: { status: { nin: [Active] } }");
+
+      const nullQb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
+      nullQb.where(x => x.status.isNull());
+      expect(nullQb["compileGraphQL"]()).toContain("where: { status: { eq: null } }");
+
+      const notNullQb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
+      notNullQb.where(x => x.status.isNotNull());
+      expect(notNullQb["compileGraphQL"]()).toContain("where: { status: { neq: null } }");
+    });
+
+    it("invalid GraphQL names fail loud with INVALID_ARGUMENT at where() predicate construction (eq/in), not at compile time", () => {
+      const qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
+      const eqError = captureThrow(() => qb.where(x => x.status.eq("Bad-Name")));
+      expect(eqError).toBeInstanceOf(DomainClientError);
+      expect(eqError).toMatchObject({ name: "DomainClientError", code: "INVALID_ARGUMENT" });
+      expect((eqError as Error).message).toContain("Bad-Name");
+      expect(qb["_filters"]).toHaveLength(0);
+
+      const listError = captureThrow(() => qb.where(x => x.status.in(["Active", "Bad-Name"])));
+      expect(listError).toBeInstanceOf(DomainClientError);
+      expect(listError).toMatchObject({ name: "DomainClientError", code: "INVALID_ARGUMENT" });
+      expect((listError as Error).message).toContain("Bad-Name");
+      expect(qb["_filters"]).toHaveLength(0);
+
+      const ops = createEnumOps<MockEntityFields>("status", {} as MockEntityFields);
+      for (const bad of ["Bad-Name", "1Active", "", "A B", "Active;x", "Active?"]) {
+        const error = captureThrow(() => ops.eq(bad));
+        expect(error).toBeInstanceOf(DomainClientError);
+        expect(error).toMatchObject({ name: "DomainClientError", code: "INVALID_ARGUMENT" });
+      }
+      const ninError = captureThrow(() => ops.nin(["Active", "Bad Name"]));
+      expect(ninError).toBeInstanceOf(DomainClientError);
+      expect(ninError).toMatchObject({ code: "INVALID_ARGUMENT" });
+      // 合法 GraphQL Name（含下划线/数字后缀/大小写）通过
+      expect(ops.eq("_active_2").toFilter()).toEqual({ status: { eq: enumLit("_active_2") } });
+    });
+
+    it("plain string fields keep quoting for enum-like values (userName.eq)", () => {
+      const qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
+      qb.where(x => x.userName.eq("Active"));
+      expect(qb["_filters"]).toEqual([{ userName: { eq: "Active" } }]);
+      expect(qb["compileGraphQL"]()).toContain('where: { userName: { eq: "Active" } }');
+      const inQb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
+      inQb.where(x => x.userName.in(["Active", "Pending"]));
+      expect(inQb["compileGraphQL"]()).toContain('where: { userName: { in: ["Active", "Pending"] } }');
+    });
+
+    it("formatScalar/toHCWhereCondition recognize raw literals, re-validate kind/value, and fail loud on unknown or invalid kind", () => {
+      const formatScalar = QueryBuilderBase["formatScalar"] as (value: unknown) => string;
+      expect(formatScalar(new GraphQLRawLiteral("enum", "Active"))).toBe("Active");
+      expect(formatScalar(new GraphQLRawLiteral("decimal", "1234.5678"))).toBe("1234.5678");
+      expect(formatScalar(new GraphQLRawLiteral("decimal", "-1.5e+3"))).toBe("-1.5e+3");
+      expect(formatScalar(new GraphQLRawLiteral("decimal", ".5"))).toBe(".5");
+      expect(formatScalar(new GraphQLRawLiteral("decimal", "12."))).toBe("12.");
+
+      const unknownKind = captureThrow(() =>
+        formatScalar(new GraphQLRawLiteral("bogus" as unknown as "enum", "x")),
+      );
+      expect(unknownKind).toBeInstanceOf(DomainClientError);
+      expect(unknownKind).toMatchObject({ code: "INVALID_ARGUMENT" });
+      expect((unknownKind as Error).message).toContain("bogus");
+      expect((unknownKind as Error).message).not.toContain("[object Object]");
+
+      for (const bad of ["Bad-Name", "1Active", "", "A B"]) {
+        const error = captureThrow(() => formatScalar(new GraphQLRawLiteral("enum", bad)));
+        expect(error).toBeInstanceOf(DomainClientError);
+        expect(error).toMatchObject({ code: "INVALID_ARGUMENT" });
+      }
+      for (const bad of ["", "abc", "1.2.3", "12..3", "NaN", "1e"]) {
+        const error = captureThrow(() => formatScalar(new GraphQLRawLiteral("decimal", bad)));
+        expect(error).toBeInstanceOf(DomainClientError);
+        expect(error).toMatchObject({ code: "INVALID_ARGUMENT" });
+      }
+
+      const serialize = QueryBuilderBase["toHCWhereCondition"] as (condition: object) => string;
+      expect(serialize({ status: { eq: new GraphQLRawLiteral("enum", "Active") } })).toBe(
+        "{ status: { eq: Active } }",
+      );
+      expect(
+        serialize({
+          status: { in: [new GraphQLRawLiteral("enum", "Active"), new GraphQLRawLiteral("enum", "Pending")] },
+        }),
+      ).toBe("{ status: { in: [Active, Pending] } }");
+      const badCondition = captureThrow(() =>
+        serialize({ status: { eq: new GraphQLRawLiteral("bogus" as unknown as "enum", "x") } }),
+      );
+      expect(badCondition).toBeInstanceOf(DomainClientError);
+      expect(badCondition).toMatchObject({ code: "INVALID_ARGUMENT" });
+      expect(serialize({ userName: { eq: "Active" } })).toBe('{ userName: { eq: "Active" } }');
+    });
   });
 
   // V1.0.12（Oracle 代码审核 S1/M3）：JWT 会话 bearerToken 透传 + clone 继承

@@ -186,14 +186,20 @@ describe("ArkTS emitter (shared IR -> 9 contract files)", () => {
   const dmpIrPath = process.env.TKWF_DMP_MERCHANT_IR ?? "F:\\LoongBa_Git\\DMP-Lite\\.TKWF\\merchant\\contract.ir.json";
   const dmpIrExists = existsSync(dmpIrPath);
   if (!dmpIrExists) console.warn(`[emit-arkts.test] skip DMP real IR test: not found ${dmpIrPath}`);
-  (dmpIrExists ? it : it.skip)("emits the DMP-Lite real merchant IR deterministically (197 ops / 421 types)", () => {
+  (dmpIrExists ? it : it.skip)("emits the DMP-Lite real merchant IR deterministically (IR-derived counts)", () => {
     const ir = JSON.parse(readFileSync(dmpIrPath, "utf8")) as ContractIR;
     const out = renderArktsContract(ir);
     expect(Object.keys(out).sort()).toEqual([...ARKTS_CONTRACT_FILES].sort());
-    expect(out["manifest.ets"]).toContain("static readonly operationCount: number = 197;");
-    expect(out["manifest.ets"]).toContain("static readonly typeCount: number = 421;");
-    expect(out["manifest.ets"]).toContain("static readonly enumCount: number = 38;");
-    expect(out["manifest.ets"]).toContain("static readonly queryableEntityCount: number = 18;");
+    // 基线漂移修复：计数从 IR 派生（manifest 口径：operationCount=operations,
+    // typeCount=object+input types, enumCount=enums, queryableEntityCount=queryableEntities），不再硬编码。
+    const expectedOperationCount = ir.operations.length;
+    const expectedTypeCount = ir.types.filter((t) => t.kind === "object" || t.kind === "input").length;
+    const expectedEnumCount = ir.enums.length;
+    const expectedQueryableEntityCount = ir.queryableEntities.length;
+    expect(out["manifest.ets"]).toContain(`static readonly operationCount: number = ${expectedOperationCount};`);
+    expect(out["manifest.ets"]).toContain(`static readonly typeCount: number = ${expectedTypeCount};`);
+    expect(out["manifest.ets"]).toContain(`static readonly enumCount: number = ${expectedEnumCount};`);
+    expect(out["manifest.ets"]).toContain(`static readonly queryableEntityCount: number = ${expectedQueryableEntityCount};`);
     expect(out["manifest.ets"]).toContain("'operationMethod:StoreRankingView_aggregate': 'storeRankingViewAggregate'");
     expect(out["manifest.ets"]).toContain("'field:StringOperationFilterInput.in': 'in_'");
     expect(out["query_builders.ets"]).toContain("get id(): LongFieldOperators<StoreRankingViewFields>");

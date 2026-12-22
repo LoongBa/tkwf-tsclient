@@ -7,6 +7,7 @@ import type {
   IrQueryableEntityField,
   IrType,
 } from "./extract.js";
+import { ENUM_META_TYPE } from "../query-builder-types.js";
 
 /** GraphQL 标量 → TypeScript 类型默认映射（可由 config.scalars 覆盖） */
 export const TS_SCALAR_MAP: Record<string, string> = {
@@ -283,8 +284,9 @@ function generateArgInterfaces(
 function operatorTypeFor(family: IrQueryableEntityField["operatorFamily"]): string {
   switch (family) {
     case "string":
-    case "enum":
       return "StringFieldOperators";
+    case "enum":
+      return "EnumFieldOperators";
     case "number":
       return "NumberFieldOperators";
     case "date":
@@ -329,7 +331,9 @@ function renderEntityQueryBuilder(entity: IrQueryableEntity): string {
     ``,
     `  protected createFieldsProxy(): ${entity.name}Fields {`,
     `    return this.createFieldsProxyFrom<${entity.name}Fields>({`,
-    ...entity.fields.map((f) => `      ${f.name}: "${f.gqlType}",`),
+    ...entity.fields.map(
+      (f) => `      ${f.name}: ${JSON.stringify(f.operatorFamily === "enum" ? ENUM_META_TYPE : f.gqlType)},`,
+    ),
     `    });`,
     `  }`,
     `}`,
@@ -605,7 +609,7 @@ export function renderTsClient(ir: ContractIR): string {
     lines.push("// ===== QueryBuilder Types (V4.9.20) =====");
     lines.push('import { QueryBuilderBase, registerQueryBuilder } from "@tkwf/tsclient";');
     lines.push("import type {");
-    lines.push("  StringFieldOperators, NumberFieldOperators,");
+    lines.push("  StringFieldOperators, NumberFieldOperators, EnumFieldOperators,");
     lines.push("  DateFieldOperators, BooleanFieldOperators,");
     lines.push("  OperationFilterInput, StringOperationFilterInput, BooleanOperationFilterInput,");
     lines.push("  EnumOperationFilterInput, Connection, Edge,");

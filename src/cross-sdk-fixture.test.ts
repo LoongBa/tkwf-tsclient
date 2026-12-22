@@ -15,10 +15,12 @@ import {
   createQueryBuilder,
   registerQueryBuilder,
   resetQueryBuilderRegistry,
+  ENUM_META_TYPE,
 } from "./query-builder";
 import type {
   PredicateNode,
   StringFieldOperators,
+  EnumFieldOperators,
   NumberFieldOperators,
   DateFieldOperators,
   BooleanFieldOperators,
@@ -38,7 +40,7 @@ interface FixtureEntity {
 interface FixtureEntityFields {
   id: NumberFieldOperators<FixtureEntityFields>;
   userName: StringFieldOperators<FixtureEntityFields>;
-  status: StringFieldOperators<FixtureEntityFields>;
+  status: EnumFieldOperators<FixtureEntityFields>;
   amount: NumberFieldOperators<FixtureEntityFields>;
   createTime: DateFieldOperators<FixtureEntityFields>;
   isDeleted: BooleanFieldOperators<FixtureEntityFields>;
@@ -63,8 +65,8 @@ const vectors = JSON.parse(readFileSync(fixturePath, "utf8")) as Record<string, 
 // ── Fixture version ──────────────────────────────────────────────────────
 
 describe("cross-sdk fixture: version", () => {
-  it("fixtureVersion is 3", () => {
-    expect(vectors.fixtureVersion).toBe(3);
+  it("fixtureVersion is 4", () => {
+    expect(vectors.fixtureVersion).toBe(4);
   });
 });
 
@@ -273,15 +275,27 @@ class FixtureQueryBuilder extends QueryBuilderBase<
   }
 
   protected override createFieldsProxy(): FixtureEntityFields {
-    return this.createFieldsProxyFrom<FixtureEntityFields>({
-      id: "Long",
-      userName: "String",
-      status: "String",
-      amount: "Decimal",
-      createTime: "DateTime",
-      isDeleted: "Boolean",
-    });
+    return this.createFieldsProxyFrom<FixtureEntityFields>(fixtureFieldsMeta());
   }
+}
+
+// 夹具 `queryBuilder.enumFields` 驱动元数据标记（单源：共享夹具声明哪些字段为枚举）。
+const FIXTURE_FIELD_GQL_META: Record<string, string> = {
+  id: "Long",
+  userName: "String",
+  status: "String",
+  amount: "Decimal",
+  createTime: "DateTime",
+  isDeleted: "Boolean",
+};
+
+function fixtureFieldsMeta(): Record<string, string> {
+  const enumFields = new Set<string>((vectors.queryBuilder?.enumFields ?? []) as string[]);
+  const meta: Record<string, string> = {};
+  for (const [name, gqlType] of Object.entries(FIXTURE_FIELD_GQL_META)) {
+    meta[name] = enumFields.has(name) ? ENUM_META_TYPE : gqlType;
+  }
+  return meta;
 }
 
 function buildPredicate(step: Record<string, any>): (fields: FixtureEntityFields) => PredicateNode<FixtureEntityFields> {
@@ -294,6 +308,47 @@ function buildPredicate(step: Record<string, any>): (fields: FixtureEntityFields
     if (operator === "isFalse" || operator === "isTrue") return ops[operator]();
     return ops[operator](step.value);
   };
+}
+
+function applySyncFixtureStep(
+  builder: QueryBuilderBase<FixtureEntity, any, any, any>,
+  step: Record<string, any>,
+): void {
+  const op = step.op as string;
+  switch (op) {
+    case "where":
+      builder.where(buildPredicate(step));
+      break;
+    case "orderBy":
+      builder.orderBy((x) => {
+        const sort = (x as Record<string, any>)[step.field as string] as SortNode;
+        return step.direction === "desc" ? sort.desc() : sort.asc();
+      });
+      break;
+    case "thenBy":
+      builder.thenBy((x) => {
+        const sort = (x as Record<string, any>)[step.field as string] as SortNode;
+        return step.direction === "desc" ? sort.desc() : sort.asc();
+      });
+      break;
+    case "select": {
+      const selection: Record<string, true> = {};
+      for (const field of step.fields as string[]) selection[field] = true;
+      builder.select(selection as FixtureEntitySelectFields);
+      break;
+    }
+    case "page":
+      builder.page(step.number as number, step.size as number);
+      break;
+    case "take":
+      builder.take(step.count as number);
+      break;
+    case "nextPage":
+      builder.nextPage(step.size as number | undefined);
+      break;
+    default:
+      throw new Error(`Unsupported fixture step: ${op}`);
+  }
 }
 
 describe("cross-sdk fixture: queryBuilder", () => {
@@ -338,62 +393,27 @@ describe("cross-sdk fixture: queryBuilder", () => {
         let caught: unknown;
         try {
           for (const step of steps) {
-            const op = step.op as string;
-            if (op === "page") {
-              builder.page(step.number as number, step.size as number);
-            } else {
-              throw new Error(`Unsupported error-path step: ${op}`);
+            if ((step.op as string) === "toPage") {
+              throw new Error("Unsupported error-path async step: toPage");
             }
+            applySyncFixtureStep(builder, step);
           }
         } catch (error) {
           caught = error;
         }
         expect(caught).toBeInstanceOf(DomainClientError);
         expect((caught as DomainClientError).code).toBe(expectedError.code);
+        expect(documents).toHaveLength(0);
         return;
       }
 
       let firstPage: PagedResponseShape<FixtureEntity> | undefined;
       for (const step of steps) {
-        const op = step.op as string;
-        switch (op) {
-          case "where":
-            builder.where(buildPredicate(step));
-            break;
-          case "orderBy":
-            builder.orderBy((x) => {
-              const sort = (x as Record<string, any>)[step.field as string] as SortNode;
-              return step.direction === "desc" ? sort.desc() : sort.asc();
-            });
-            break;
-          case "thenBy":
-            builder.thenBy((x) => {
-              const sort = (x as Record<string, any>)[step.field as string] as SortNode;
-              return step.direction === "desc" ? sort.desc() : sort.asc();
-            });
-            break;
-          case "select": {
-            const selection: Record<string, true> = {};
-            for (const field of step.fields as string[]) selection[field] = true;
-            builder.select(selection as FixtureEntitySelectFields);
-            break;
-          }
-          case "page":
-            builder.page(step.number as number, step.size as number);
-            break;
-          case "take":
-            builder.take(step.count as number);
-            break;
-          case "nextPage":
-            builder.nextPage(step.size as number | undefined);
-            break;
-          case "toPage": {
-            const page = await builder.toPageAsync();
-            if (!firstPage) firstPage = page;
-            break;
-          }
-          default:
-            throw new Error(`Unsupported fixture step: ${op}`);
+        if ((step.op as string) === "toPage") {
+          const page = await builder.toPageAsync();
+          if (!firstPage) firstPage = page;
+        } else {
+          applySyncFixtureStep(builder, step);
         }
       }
 

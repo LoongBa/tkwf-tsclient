@@ -1,5 +1,5 @@
 {
-  "fixtureVersion": 3,
+  "fixtureVersion": 4,
   "description": "Language-neutral TKWF client SDK cross-language vectors shared byte-identically by TypeScript, Dart and ArkTS SDKs.",
   "errorMappings": [
     {
@@ -415,6 +415,9 @@
       "createTime",
       "isDeleted"
     ],
+    "enumFields": [
+      "status"
+    ],
     "cases": [
       {
         "name": "default document",
@@ -448,7 +451,7 @@
             "size": 20
           }
         ],
-        "expectedDocument": "query { mockEntity(first: 20 where: { status: { eq: \"Active\" } } order: { createTime: DESC }) { totalCount nodes { id userName } pageInfo { endCursor hasNextPage } } }"
+        "expectedDocument": "query { mockEntity(first: 20 where: { status: { eq: Active } } order: { createTime: DESC }) { totalCount nodes { id userName } pageInfo { endCursor hasNextPage } } }"
       },
       {
         "name": "multiple where clauses merge with and",
@@ -503,7 +506,7 @@
             "value": "Active"
           }
         ],
-        "expectedCountDocument": "query { mockEntity(first: 1 where: { status: { eq: \"Active\" } }) { totalCount } }"
+        "expectedCountDocument": "query { mockEntity(first: 1 where: { status: { eq: Active } }) { totalCount } }"
       },
       {
         "name": "date lte filter quotes string",
@@ -584,6 +587,47 @@
         "expectedError": {
           "code": "INVALID_ARGUMENT"
         }
+      },
+      {
+        "name": "enum in list uses bare enum literals",
+        "steps": [
+          {
+            "op": "where",
+            "field": "status",
+            "operator": "in",
+            "value": [
+              "Active",
+              "Pending"
+            ]
+          }
+        ],
+        "expectedDocument": "query { mockEntity(first: 100 where: { status: { in: [Active, Pending] } }) { totalCount nodes { id userName status amount createTime isDeleted } pageInfo { endCursor hasNextPage } } }"
+      },
+      {
+        "name": "enum invalid GraphQL name fails loud",
+        "steps": [
+          {
+            "op": "where",
+            "field": "status",
+            "operator": "eq",
+            "value": "Bad-Name"
+          }
+        ],
+        "expectedError": {
+          "code": "INVALID_ARGUMENT"
+        }
+      },
+      {
+        "name": "string literal with enum-like value stays quoted",
+        "steps": [
+          {
+            "op": "where",
+            "field": "userName",
+            "operator": "eq",
+            "value": "Active"
+          }
+        ],
+        "expectedDocument": "query { mockEntity(first: 100 where: { userName: { eq: \"Active\" } }) { totalCount nodes { id userName status amount createTime isDeleted } pageInfo { endCursor hasNextPage } } }"
       }
     ]
   },
