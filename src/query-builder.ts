@@ -4,7 +4,7 @@
 import { DomainClientError } from "./domain-client-error";
 import type { Transport, TkwfCallOptions } from "./transport";
 import { PagedResponse, AggregateResponse, AggregateFieldsBuilder, GroupBuilder, GraphQLRawLiteral, ENUM_META_TYPE } from "./query-builder-types";
-import type { PredicateNode, SortNode, StringFieldOperators, NumberFieldOperators, DateFieldOperators, BooleanFieldOperators, EnumFieldOperators } from "./query-builder-types";
+import type { PredicateNode, SortNode, StringFieldOperators, NumberFieldOperators, DecimalFieldOperators, DateFieldOperators, BooleanFieldOperators, EnumFieldOperators } from "./query-builder-types";
 
 export { ENUM_META_TYPE };
 
@@ -14,7 +14,32 @@ export function dummyAsc(this: SortNode): SortNode { return { field: this.field,
 export function dummyDesc(this: SortNode): SortNode { return { field: this.field, isDesc: true, asc: this.asc, desc: this.desc }; }
 
 const GRAPHQL_ENUM_NAME_PATTERN = /^[_A-Za-z][_0-9A-Za-z]*$/;
-const GRAPHQL_DECIMAL_LITERAL_PATTERN = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+const GRAPHQL_DECIMAL_LITERAL_PATTERN = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+
+function literalText(value: unknown): string {
+  try {
+    const text = JSON.stringify(value);
+    return text === undefined ? String(value) : text;
+  } catch {
+    return String(value);
+  }
+}
+
+function invalidDecimalLiteralError(field: string, operator: string, value: unknown, index?: number): DomainClientError {
+  const position = index === undefined ? `${field}.${operator}` : `${field}.${operator}[${index}]`;
+  return new DomainClientError(
+    `QueryBuilder: invalid GraphQL decimal literal ${literalText(value)} for '${position}' (must match GraphQL decimal number syntax).`,
+    "INVALID_ARGUMENT",
+  );
+}
+
+/** v4.10.180: 构造期校验并包装 decimal 原始字面量（GraphQL 数字字面量语法，不加引号）。 */
+function wrapDecimalLiteral(field: string, operator: string, value: unknown, index?: number): GraphQLRawLiteral {
+  if (typeof value !== "string" || !GRAPHQL_DECIMAL_LITERAL_PATTERN.test(value)) {
+    throw invalidDecimalLiteralError(field, operator, value, index);
+  }
+  return new GraphQLRawLiteral("decimal", value);
+}
 
 function invalidEnumLiteralError(field: string, operator: string, value: unknown, index?: number): DomainClientError {
   const position = index === undefined ? `${field}.${operator}` : `${field}.${operator}[${index}]`;
@@ -47,7 +72,7 @@ function formatRawLiteral(literal: GraphQLRawLiteral): string {
   if (kind === "decimal") {
     if (typeof value !== "string" || !GRAPHQL_DECIMAL_LITERAL_PATTERN.test(value)) {
       throw new DomainClientError(
-        `QueryBuilder: invalid GraphQL decimal literal ${JSON.stringify(value)} (must match decimal number syntax).`,
+        `QueryBuilder: invalid GraphQL decimal literal ${literalText(value)} (must match GraphQL decimal number syntax).`,
         "INVALID_ARGUMENT",
       );
     }
@@ -66,8 +91,10 @@ export function createOperators<TFields>(field: string, gqlType: string, proxy: 
   switch (gqlType) {
     case "String": case "ID": case "Url": case "UUID":
       return createStringOps(field, proxy);
-    case "Int": case "Float": case "Decimal": case "Long": case "Byte": case "Short":
+    case "Int": case "Float": case "Long": case "Byte": case "Short":
       return createNumberOps(field, proxy);
+    case "Decimal":
+      return createDecimalOps(field, proxy);
     case "DateTime": case "LocalDate":
       return createDateOps(field, proxy);
     case "Boolean":
@@ -138,6 +165,42 @@ export function createNumberOps<TFields>(field: string, proxy: TFields): NumberF
     in: (v: number[]) => new LeafNode<TFields>(field, "in", v, proxy),
     nin: (v: number[]) => new LeafNode<TFields>(field, "nin", v, proxy),
     // v1.0.7: 空值操作符
+    isNull: () => new LeafNode<TFields>(field, "eq", null, proxy),
+    isNotNull: () => new LeafNode<TFields>(field, "neq", null, proxy),
+  };
+}
+
+/**
+ * v4.10.180 (ADR162): Decimal 字段操作符（入参十进制字符串）。
+ * 构造期校验 GraphQL 数字字面量并包装 GraphQLRawLiteral("decimal", value)，
+ * 输出无引号 token；in/nin 非数组或逐项非法 → DomainClientError INVALID_ARGUMENT。
+ */
+export function createDecimalOps<TFields>(field: string, proxy: TFields): DecimalFieldOperators<TFields> {
+  const single = (operator: string, value: string): LeafNode<TFields> =>
+    new LeafNode<TFields>(field, operator, wrapDecimalLiteral(field, operator, value), proxy);
+  const list = (operator: string, values: string[]): LeafNode<TFields> => {
+    if (!Array.isArray(values)) {
+      throw new DomainClientError(
+        `QueryBuilder: invalid GraphQL decimal literal list for '${field}.${operator}' (expected string array).`,
+        "INVALID_ARGUMENT",
+      );
+    }
+    return new LeafNode<TFields>(
+      field,
+      operator,
+      values.map((value, index) => wrapDecimalLiteral(field, operator, value, index)),
+      proxy,
+    );
+  };
+  return {
+    eq: (v: string) => single("eq", v),
+    neq: (v: string) => single("neq", v),
+    gt: (v: string) => single("gt", v),
+    gte: (v: string) => single("gte", v),
+    lt: (v: string) => single("lt", v),
+    lte: (v: string) => single("lte", v),
+    in: (v: string[]) => list("in", v),
+    nin: (v: string[]) => list("nin", v),
     isNull: () => new LeafNode<TFields>(field, "eq", null, proxy),
     isNotNull: () => new LeafNode<TFields>(field, "neq", null, proxy),
   };

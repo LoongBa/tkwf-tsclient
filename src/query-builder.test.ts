@@ -13,6 +13,7 @@ import {
   createStringOps,
   createEnumOps,
   createNumberOps,
+  createDecimalOps,
   createDateOps,
   createBooleanOps,
   dummyAsc,
@@ -24,6 +25,7 @@ import type {
   StringFieldOperators,
   EnumFieldOperators,
   NumberFieldOperators,
+  DecimalFieldOperators,
   DateFieldOperators,
   BooleanFieldOperators,
   SortNode,
@@ -40,7 +42,7 @@ interface MockEntity {
   id: number;
   userName: string;
   status: string;
-  amount: number;
+  amount: string;
   createTime: string;
   isDeleted: boolean;
 }
@@ -51,7 +53,7 @@ interface MockEntityFields {
   id: NumberFieldOperators<MockEntityFields>;
   userName: StringFieldOperators<MockEntityFields>;
   status: EnumFieldOperators<MockEntityFields>;
-  amount: NumberFieldOperators<MockEntityFields>;
+  amount: DecimalFieldOperators<MockEntityFields>;
   createTime: DateFieldOperators<MockEntityFields>;
   isDeleted: BooleanFieldOperators<MockEntityFields>;
 }
@@ -92,9 +94,13 @@ class MockEntityQueryBuilder extends QueryBuilderBase<
   }
 }
 
-// 枚举原始字面量期望 helper（v4.10.179）
+// 枚举/十进制原始字面量期望 helper（v4.10.179 / v4.10.180）
 function enumLit(value: string): GraphQLRawLiteral {
   return new GraphQLRawLiteral("enum", value);
+}
+
+function decimalLit(value: string): GraphQLRawLiteral {
+  return new GraphQLRawLiteral("decimal", value);
 }
 
 // ── Mock QueryBuilder 已在 beforeEach 中注册（配合 resetQueryBuilderRegistry 隔离测试） ──
@@ -145,10 +151,10 @@ describe("QueryBuilder", () => {
 
   it("T2: multiple where calls → AND", () => {
     const qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
-    qb.where(x => x.status.eq("Active")).where(x => x.amount.gt(100));
+    qb.where(x => x.status.eq("Active")).where(x => x.amount.gt("100"));
     expect(qb["_filters"]).toEqual([
       { status: { eq: enumLit("Active") } },
-      { amount: { gt: 100 } },
+      { amount: { gt: decimalLit("100") } },
     ]);
   });
 
@@ -181,19 +187,62 @@ describe("QueryBuilder", () => {
     expect(qb3["_filters"]).toEqual([{ userName: { endsWith: "z" } }]);
   });
 
-  it("T6: number operators", () => {
+  it("T6: decimal operators (string inputs + raw literals)", () => {
     let qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
-    qb.where(x => x.amount.gt(100));
-    expect(qb["_filters"]).toEqual([{ amount: { gt: 100 } }]);
+    qb.where(x => x.amount.gt("100"));
+    expect(qb["_filters"]).toEqual([{ amount: { gt: decimalLit("100") } }]);
     qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
-    qb.where(x => x.amount.gte(200));
-    expect(qb["_filters"]).toEqual([{ amount: { gte: 200 } }]);
+    qb.where(x => x.amount.gte("200.50"));
+    expect(qb["_filters"]).toEqual([{ amount: { gte: decimalLit("200.50") } }]);
     qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
-    qb.where(x => x.amount.lt(300));
-    expect(qb["_filters"]).toEqual([{ amount: { lt: 300 } }]);
+    qb.where(x => x.amount.lt("-1e3"));
+    expect(qb["_filters"]).toEqual([{ amount: { lt: decimalLit("-1e3") } }]);
     qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
-    qb.where(x => x.amount.lte(400));
-    expect(qb["_filters"]).toEqual([{ amount: { lte: 400 } }]);
+    qb.where(x => x.amount.lte("400"));
+    expect(qb["_filters"]).toEqual([{ amount: { lte: decimalLit("400") } }]);
+    qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
+    qb.where(x => x.amount.in(["1", "2.5"]).or(x.amount.nin(["3"])));
+    const compiled = qb["compileGraphQL"]();
+    expect(compiled).toContain("amount: { in: [1, 2.5] }");
+    expect(compiled).toContain("amount: { nin: [3] }");
+  });
+
+  it("T6a: createDecimalOps validates values/lists and rejects non-strings at construction", () => {
+    const ops = createDecimalOps<MockEntityFields>("amount", {} as MockEntityFields);
+    const capture = (fn: () => unknown): unknown => {
+      try {
+        fn();
+        return null;
+      } catch (e) {
+        return e;
+      }
+    };
+    for (const bad of ["", ".5", "12.", "+1", "01", "1.2abc", 100, null, undefined]) {
+      const err = capture(() => ops.gt(bad as never));
+      expect(err).toBeInstanceOf(DomainClientError);
+      expect((err as DomainClientError).code).toBe("INVALID_ARGUMENT");
+      expect((err as Error).message).toContain("invalid GraphQL decimal literal");
+    }
+    for (const badList of ["100", [1], ["1", "12."]] as unknown[]) {
+      const err = capture(() => ops.in(badList as never));
+      expect(err).toBeInstanceOf(DomainClientError);
+      expect((err as DomainClientError).code).toBe("INVALID_ARGUMENT");
+    }
+    expect(QueryBuilderBase["toHCWhereCondition"](ops.lte("0").toFilter())).toBe(
+      "{ amount: { lte: 0 } }",
+    );
+    for (const good of ["0", "-0", "123.45", "-1.5e+3"]) {
+      expect(capture(() => ops.eq(good))).toBeNull();
+    }
+  });
+
+  it("T6b: number operators keep numeric values (Long)", () => {
+    let qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
+    qb.where(x => x.id.gt(100));
+    expect(qb["_filters"]).toEqual([{ id: { gt: 100 } }]);
+    qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
+    qb.where(x => x.id.in([1, 2]));
+    expect(qb["_filters"]).toEqual([{ id: { in: [1, 2] } }]);
   });
 
   it("T7: boolean isFalse (≈ !x.isDeleted)", () => {
@@ -442,9 +491,9 @@ describe("QueryBuilder", () => {
     // isDeleted → "Boolean" → createBooleanOps
     qb.where(x => x.isDeleted.isFalse());
     expect(qb["_filters"][1]).toEqual({ isDeleted: { eq: false } });
-    // amount → "Decimal" → createNumberOps
-    qb.where(x => x.amount.gt(100));
-    expect(qb["_filters"][2]).toEqual({ amount: { gt: 100 } });
+    // amount → "Decimal" → createDecimalOps
+    qb.where(x => x.amount.gt("100"));
+    expect(qb["_filters"][2]).toEqual({ amount: { gt: decimalLit("100") } });
     // createTime → "DateTime" → createDateOps
     qb.where(x => x.createTime.lte("2024-01-01"));
     expect(qb["_filters"][3]).toEqual({ createTime: { lte: "2024-01-01" } });
@@ -473,8 +522,10 @@ describe("QueryBuilder", () => {
   it("T29: imported SDK operator factories produce identical filters", () => {
     const ops = createStringOps<MockEntityFields>("userName", {} as MockEntityFields);
     expect(ops.eq("admin").toFilter()).toEqual({ userName: { eq: "admin" } });
-    const numOps = createNumberOps<MockEntityFields>("amount", {} as MockEntityFields);
-    expect(numOps.gt(100).toFilter()).toEqual({ amount: { gt: 100 } });
+    const numOps = createNumberOps<MockEntityFields>("id", {} as MockEntityFields);
+    expect(numOps.gt(100).toFilter()).toEqual({ id: { gt: 100 } });
+    const decOps = createDecimalOps<MockEntityFields>("amount", {} as MockEntityFields);
+    expect(decOps.gt("100.5").toFilter()).toEqual({ amount: { gt: decimalLit("100.5") } });
     const dateOps = createDateOps<MockEntityFields>("createTime", {} as MockEntityFields);
     expect(dateOps.lte("2024-01-01").toFilter()).toEqual({ createTime: { lte: "2024-01-01" } });
     const boolOps = createBooleanOps<MockEntityFields>("isDeleted", {} as MockEntityFields);
@@ -595,9 +646,9 @@ const count = await qb.countAsync();
 
   it("T38: whereGroup AND produces nested filter", () => {
     const qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
-    qb.whereGroup(g => g.and(f => f.status.eq("Active")).and(f => f.amount.gt(100)));
+    qb.whereGroup(g => g.and(f => f.status.eq("Active")).and(f => f.amount.gt("100")));
     expect(qb["_filters"]).toEqual([
-      { and: [{ status: { eq: enumLit("Active") } }, { amount: { gt: 100 } }] },
+      { and: [{ status: { eq: enumLit("Active") } }, { amount: { gt: decimalLit("100") } }] },
     ]);
   });
 
@@ -616,10 +667,10 @@ const count = await qb.countAsync();
   it("T41: whereGroup composes with existing where", () => {
     const qb = createQueryBuilder<MockEntity>("MockEntity", createMockTransport());
     qb.where(x => x.status.eq("Active"));
-    qb.whereGroup(g => g.and(f => f.amount.gt(100)).and(f => f.amount.lt(200)));
+    qb.whereGroup(g => g.and(f => f.amount.gt("100")).and(f => f.amount.lt("200")));
     expect(qb["_filters"]).toEqual([
       { status: { eq: enumLit("Active") } },
-      { and: [{ amount: { gt: 100 } }, { amount: { lt: 200 } }] },
+      { and: [{ amount: { gt: decimalLit("100") } }, { amount: { lt: decimalLit("200") } }] },
     ]);
   });
 
@@ -633,7 +684,7 @@ const count = await qb.countAsync();
 
     const cloned = qb.clone();
     // 修改原查询不影响克隆
-    qb.where(x => x.amount.gt(100));
+    qb.where(x => x.amount.gt("100"));
     qb.orderBy(x => x.id.asc());
     qb.select({ id: true });
 
@@ -903,8 +954,8 @@ const count = await qb.countAsync();
       expect(formatScalar(new GraphQLRawLiteral("enum", "Active"))).toBe("Active");
       expect(formatScalar(new GraphQLRawLiteral("decimal", "1234.5678"))).toBe("1234.5678");
       expect(formatScalar(new GraphQLRawLiteral("decimal", "-1.5e+3"))).toBe("-1.5e+3");
-      expect(formatScalar(new GraphQLRawLiteral("decimal", ".5"))).toBe(".5");
-      expect(formatScalar(new GraphQLRawLiteral("decimal", "12."))).toBe("12.");
+      expect(formatScalar(new GraphQLRawLiteral("decimal", "0"))).toBe("0");
+      expect(formatScalar(new GraphQLRawLiteral("decimal", "12.5"))).toBe("12.5");
 
       const unknownKind = captureThrow(() =>
         formatScalar(new GraphQLRawLiteral("bogus" as unknown as "enum", "x")),
@@ -919,7 +970,7 @@ const count = await qb.countAsync();
         expect(error).toBeInstanceOf(DomainClientError);
         expect(error).toMatchObject({ code: "INVALID_ARGUMENT" });
       }
-      for (const bad of ["", "abc", "1.2.3", "12..3", "NaN", "1e"]) {
+      for (const bad of ["", "abc", "1.2.3", "12..3", "NaN", "1e", ".5", "12.", "+1", "01"]) {
         const error = captureThrow(() => formatScalar(new GraphQLRawLiteral("decimal", bad)));
         expect(error).toBeInstanceOf(DomainClientError);
         expect(error).toMatchObject({ code: "INVALID_ARGUMENT" });

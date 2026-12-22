@@ -84,6 +84,13 @@ describe("S1 shared contract extractor (ADR150)", () => {
     expect(entity.resolverField).toBe("paymentLog");
     expect(entity.defaultFields).toEqual(["id", "amount", "paymentTime", "status", "remark"]);
     expect(entity.fields.find((f) => f.name === "status")?.operatorFamily).toBe("enum");
+    expect(entity.fields.find((f) => f.name === "amount")?.operatorFamily).toBe("decimal");
+    expect(ir.scalarWires?.Decimal).toBe("decimal");
+    expect(ir.scalarWires?.Long).toBe("bigint");
+    expect(Object.keys(ir.scalarWires ?? {})).toEqual([
+      "String", "ID", "UUID", "Url", "URL", "Int", "Float", "Byte", "Short",
+      "Long", "Decimal", "DateTime", "LocalDate", "Boolean", "Any", "JSON",
+    ]);
 
     expect(ir.enums.find((e) => e.name === "OrderStatus")?.values).toEqual(["PENDING", "PAID"]);
     expect(ir.errorCodes.map((e) => e.code)).toEqual(["AUTH_REQUIRED", "FORBIDDEN", "OPEN_CODE"]);

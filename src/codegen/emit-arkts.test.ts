@@ -186,8 +186,41 @@ describe("ArkTS emitter (shared IR -> 9 contract files)", () => {
   const dmpIrPath = process.env.TKWF_DMP_MERCHANT_IR ?? "F:\\LoongBa_Git\\DMP-Lite\\.TKWF\\merchant\\contract.ir.json";
   const dmpIrExists = existsSync(dmpIrPath);
   if (!dmpIrExists) console.warn(`[emit-arkts.test] skip DMP real IR test: not found ${dmpIrPath}`);
-  (dmpIrExists ? it : it.skip)("emits the DMP-Lite real merchant IR deterministically (IR-derived counts)", () => {
-    const ir = JSON.parse(readFileSync(dmpIrPath, "utf8")) as ContractIR;
+  (dmpIrExists ? it : it.skip)("emits the DMP-Lite real merchant IR deterministically (IR-derived counts; normalizes legacy IR metadata in test copy)", () => {
+    // DMP-Lite 消费方尚未 lockstep 重抽 IR（v1.5.x）；真实 IR 仍可能是 pre-v4.10.180 形态。
+    // 本测试只验证 ArkTS emitter 对真实 DMP schema 结构的回归：在受控副本上补齐新元数据，
+    // 不修改/依赖消费方仓库的未提交改动（MAJOR-1 闭环）。
+    const rawIr = JSON.parse(readFileSync(dmpIrPath, "utf8")) as ContractIR;
+    let ir = rawIr;
+    if (rawIr.scalarWires === undefined) {
+      const normalized = structuredClone(rawIr);
+      normalized.scalarWires = {
+        String: "string",
+        ID: "string",
+        UUID: "string",
+        Url: "string",
+        URL: "string",
+        Int: "number",
+        Float: "number",
+        Byte: "number",
+        Short: "number",
+        Long: "bigint",
+        Decimal: "decimal",
+        DateTime: "date-time",
+        LocalDate: "date",
+        Boolean: "boolean",
+        Any: "any",
+        JSON: "any",
+      };
+      for (const entity of normalized.queryableEntities) {
+        for (const field of entity.fields) {
+          if (field.gqlType === "Decimal" && field.operatorFamily === "number") {
+            field.operatorFamily = "decimal";
+          }
+        }
+      }
+      ir = normalized;
+    }
     const out = renderArktsContract(ir);
     expect(Object.keys(out).sort()).toEqual([...ARKTS_CONTRACT_FILES].sort());
     // 基线漂移修复：计数从 IR 派生（manifest 口径：operationCount=operations,
@@ -402,12 +435,13 @@ describe("ArkTS emitter (shared IR -> 9 contract files)", () => {
 
   it("supports config.scalars overrides (built-in + custom tokens) across readers/encoders/operators", () => {
     const ir = baseIr({
-      scalars: { Decimal: "number", CustomCode: "bigint" },
+      scalars: { Long: "number", CustomCode: "bigint" },
       types: [
         {
           name: "Thing",
           kind: "object",
           fields: [
+            { name: "id", gqlType: "Long", isNonNull: true, isList: false, isScalar: false },
             { name: "amount", gqlType: "Decimal", isNonNull: true, isList: false, isScalar: true },
             { name: "code", gqlType: "CustomCode", isNonNull: false, isList: false, isScalar: false },
           ],
@@ -416,6 +450,7 @@ describe("ArkTS emitter (shared IR -> 9 contract files)", () => {
           name: "ThingInput",
           kind: "input",
           fields: [
+            { name: "id", gqlType: "Long", isNonNull: true, isList: false, isScalar: false },
             { name: "amount", gqlType: "Decimal", isNonNull: true, isList: false, isScalar: true },
             { name: "code", gqlType: "CustomCode", isNonNull: false, isList: false, isScalar: false },
           ],
@@ -437,22 +472,57 @@ describe("ArkTS emitter (shared IR -> 9 contract files)", () => {
         {
           name: "Thing",
           resolverField: "thing",
-          defaultFields: ["amount"],
+          defaultFields: ["id", "amount"],
           fields: [
-            { name: "amount", gqlType: "Decimal", operatorFamily: "number" },
+            { name: "id", gqlType: "Long", operatorFamily: "number" },
+            { name: "amount", gqlType: "Decimal", operatorFamily: "decimal" },
           ],
         },
       ],
     });
     const out = renderArktsContract(ir);
-    expect(out["models.ets"]).toContain("readonly amount: number;");
-    expect(out["models.ets"]).toContain("readNumber(record['amount']");
+    expect(out["models.ets"]).toContain("readonly id: number;");
+    expect(out["models.ets"]).toContain("readNumber(record['id']");
+    expect(out["models.ets"]).toContain("readonly amount: string;");
+    expect(out["models.ets"]).toContain("readDecimal(record['amount']");
     expect(out["models.ets"]).toContain("readonly code: bigint | null;");
     expect(out["models.ets"]).toContain("readNullableBigInt(record['code']");
-    expect(out["inputs.ets"]).toContain("amount: number;");
+    expect(out["inputs.ets"]).toContain("id: number;");
+    expect(out["inputs.ets"]).toContain("amount: string;");
     expect(out["inputs.ets"]).toContain("code?: bigint | null;");
-    expect(out["query_builders.ets"]).toContain("get amount(): NumberFieldOperators<ThingFields>");
+    expect(out["query_builders.ets"]).toContain("get id(): NumberFieldOperators<ThingFields>");
+    expect(out["query_builders.ets"]).toContain("get amount(): DecimalFieldOperators<ThingFields>");
     expect(out["query_builders.ets"]).not.toContain("LongFieldOperators");
+  });
+
+  it("rejects config.scalars.Decimal non-string and scalarWires/operatorFamily mismatch", () => {
+    expectEmitFailure(
+      mutateIr((ir) => { (ir as { scalars?: Record<string, string> }).scalars = { Decimal: "number" }; }),
+      ["config.scalars", "Decimal", "string"],
+    );
+    expectEmitFailure(
+      mutateIr((ir) => {
+        ir.types[0].fields.push({ name: "amount", gqlType: "Decimal", isNonNull: true, isList: false, isScalar: true });
+        ir.queryableEntities = [{
+          name: "Item",
+          resolverField: "items",
+          defaultFields: ["amount"],
+          fields: [{ name: "amount", gqlType: "Decimal", operatorFamily: "number" }],
+        }];
+      }),
+      ["operatorFamily", "amount", "scalarWires"],
+    );
+    expectEmitFailure(
+      mutateIr((ir) => {
+        ir.scalarWires = {
+          String: "string", ID: "string", UUID: "string", Url: "string", URL: "string",
+          Int: "number", Float: "number", Byte: "number", Short: "number",
+          Long: "bigint", Decimal: "float" as never, DateTime: "date-time", LocalDate: "date",
+          Boolean: "boolean", Any: "any", JSON: "any",
+        };
+      }),
+      ["scalarWires.Decimal"],
+    );
   });
 
   it("renders all list nullability combinations, Any, and toJson encoders", () => {

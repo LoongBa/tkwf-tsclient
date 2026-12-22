@@ -36,8 +36,8 @@ export interface StringFieldOperators<TFields = any> {
   nendsWith(val: string): PredicateNode<TFields>;
 }
 
-// v4.10.179: 枚举过滤原始 GraphQL 字面量（无引号 token）。
-// 当前仅枚举值使用（`enum` → GraphQL Name 原样输出）；`decimal` 为 v4.10.180 F1 预留。
+// v4.10.179/180: 过滤原始 GraphQL 字面量（无引号 token）。
+// `enum` → GraphQL Name 原样输出；`decimal` → GraphQL 数字字面量原样输出（v4.10.180 F1）。
 export type GraphQLRawLiteralKind = "enum" | "decimal";
 
 /** v4.10.179: QueryBuilder 字段代理元数据标记——枚举字段家族（生成物在 createFieldsProxyFrom 元数据中使用）。 */
@@ -61,6 +61,24 @@ export class GraphQLRawLiteral {
 export interface EnumFieldOperators<TFields = any> {
   eq(val: string): PredicateNode<TFields>;
   neq(val: string): PredicateNode<TFields>;
+  in(val: string[]): PredicateNode<TFields>;
+  nin(val: string[]): PredicateNode<TFields>;
+  isNull(): PredicateNode<TFields>;
+  isNotNull(): PredicateNode<TFields>;
+}
+
+/**
+ * v4.10.180 (ADR162): Decimal 字段操作符（Decimal → string 线形态；入参为十进制字符串）。
+ * 构造期校验 GraphQL 数字字面量并包装 GraphQLRawLiteral("decimal", value)，
+ * 输出无引号 token（`amount: { gt: 100 }`）；in/nin 逐项包装。
+ */
+export interface DecimalFieldOperators<TFields = any> {
+  eq(val: string): PredicateNode<TFields>;
+  neq(val: string): PredicateNode<TFields>;
+  gt(val: string): PredicateNode<TFields>;
+  gte(val: string): PredicateNode<TFields>;
+  lt(val: string): PredicateNode<TFields>;
+  lte(val: string): PredicateNode<TFields>;
   in(val: string[]): PredicateNode<TFields>;
   nin(val: string[]): PredicateNode<TFields>;
   isNull(): PredicateNode<TFields>;

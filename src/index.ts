@@ -68,11 +68,11 @@ export { AuthCrypto, pbkdf2, hmac, randomSalt, randomCodeVerifier, bytesToHex, h
 export type { AuthCryptoApi } from "./crypto";
 
 // V4.9.20 — QueryBuilder 链式查询
-export { QueryBuilderBase, registerQueryBuilder, createQueryBuilder, resetQueryBuilderRegistry, getQueryBuilderFactory, LeafNode, CompoundNode, createOperators, createStringOps, createEnumOps, createNumberOps, createDateOps, createBooleanOps, dummyAsc, dummyDesc, ENUM_META_TYPE } from "./query-builder";
+export { QueryBuilderBase, registerQueryBuilder, createQueryBuilder, resetQueryBuilderRegistry, getQueryBuilderFactory, LeafNode, CompoundNode, createOperators, createStringOps, createEnumOps, createNumberOps, createDecimalOps, createDateOps, createBooleanOps, dummyAsc, dummyDesc, ENUM_META_TYPE } from "./query-builder";
 export type { QueryBuilderFactory } from "./query-builder";
 export { PagedResponse, PageInfoData, AggregateResponse, AggregateFieldsBuilder, GroupBuilder, GraphQLRawLiteral } from "./query-builder-types";
 export type {
-  PredicateNode, StringFieldOperators, EnumFieldOperators, NumberFieldOperators,
+  PredicateNode, StringFieldOperators, EnumFieldOperators, NumberFieldOperators, DecimalFieldOperators,
   DateFieldOperators, BooleanFieldOperators, SortNode,
   GraphQLRawLiteralKind,
   OperationFilterInput, StringOperationFilterInput, BooleanOperationFilterInput,

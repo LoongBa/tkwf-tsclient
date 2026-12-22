@@ -1,10 +1,10 @@
 // v4.10.169 (ADR150 / S1 审核 MAJOR-4): codegen 模块入口——仅新契约单源 API（旧 parseGraphQLSchema/
 // buildVariableTypesMap/buildOperationKinds/generateGraphQLApiDoc 双链导出已移除，schema 解析为抽取器内部实现）。
 
-export { extractContractIR, renderTsErrorCodes, canonicalJson } from "./extract.js";
+export { extractContractIR, renderTsErrorCodes, canonicalJson, DEFAULT_SCALAR_WIRES } from "./extract.js";
 export type {
   ContractIR, IrOperation, IrArg, IrRest, IrType, IrField, IrEnum,
-  IrQueryableEntity, IrQueryableEntityField, IrErrorCode,
+  IrQueryableEntity, IrQueryableEntityField, IrErrorCode, IrScalarWire,
   ApiContractLike, ApiControllerLike, ErrorCodesLike, CodegenConfigLike, CodegenDocConfig,
   IrExposureStatus, ExtractContractOptions,
 } from "./extract.js";

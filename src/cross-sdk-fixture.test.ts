@@ -22,6 +22,7 @@ import type {
   StringFieldOperators,
   EnumFieldOperators,
   NumberFieldOperators,
+  DecimalFieldOperators,
   DateFieldOperators,
   BooleanFieldOperators,
   SortNode,
@@ -32,7 +33,7 @@ interface FixtureEntity {
   id: number;
   userName: string;
   status: string;
-  amount: number;
+  amount: string;
   createTime: string;
   isDeleted: boolean;
 }
@@ -41,7 +42,7 @@ interface FixtureEntityFields {
   id: NumberFieldOperators<FixtureEntityFields>;
   userName: StringFieldOperators<FixtureEntityFields>;
   status: EnumFieldOperators<FixtureEntityFields>;
-  amount: NumberFieldOperators<FixtureEntityFields>;
+  amount: DecimalFieldOperators<FixtureEntityFields>;
   createTime: DateFieldOperators<FixtureEntityFields>;
   isDeleted: BooleanFieldOperators<FixtureEntityFields>;
 }
@@ -65,8 +66,8 @@ const vectors = JSON.parse(readFileSync(fixturePath, "utf8")) as Record<string, 
 // ── Fixture version ──────────────────────────────────────────────────────
 
 describe("cross-sdk fixture: version", () => {
-  it("fixtureVersion is 4", () => {
-    expect(vectors.fixtureVersion).toBe(4);
+  it("fixtureVersion is 5", () => {
+    expect(vectors.fixtureVersion).toBe(5);
   });
 });
 
@@ -291,9 +292,13 @@ const FIXTURE_FIELD_GQL_META: Record<string, string> = {
 
 function fixtureFieldsMeta(): Record<string, string> {
   const enumFields = new Set<string>((vectors.queryBuilder?.enumFields ?? []) as string[]);
+  const decimalFields = new Set<string>((vectors.queryBuilder?.decimalFields ?? []) as string[]);
   const meta: Record<string, string> = {};
   for (const [name, gqlType] of Object.entries(FIXTURE_FIELD_GQL_META)) {
     meta[name] = enumFields.has(name) ? ENUM_META_TYPE : gqlType;
+    if (decimalFields.has(name) && gqlType !== "Decimal") {
+      throw new Error(`Fixture decimalFields entry '${name}' must map to Decimal, got ${gqlType}`);
+    }
   }
   return meta;
 }

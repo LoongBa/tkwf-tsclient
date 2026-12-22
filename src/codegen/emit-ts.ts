@@ -5,8 +5,10 @@ import type {
   IrOperation,
   IrQueryableEntity,
   IrQueryableEntityField,
+  IrScalarWire,
   IrType,
 } from "./extract.js";
+import { DEFAULT_SCALAR_WIRES } from "./extract.js";
 import { ENUM_META_TYPE } from "../query-builder-types.js";
 
 /** GraphQL 标量 → TypeScript 类型默认映射（可由 config.scalars 覆盖） */
@@ -16,7 +18,7 @@ export const TS_SCALAR_MAP: Record<string, string> = {
   Float: "number",
   Boolean: "boolean",
   ID: "string",
-  Decimal: "number",
+  Decimal: "string",
   Long: "number",
   DateTime: "string",
   LocalDate: "string",
@@ -45,6 +47,61 @@ export function pascalCase(name: string): string {
 
 export function buildScalarMap(ir: Pick<ContractIR, "scalars">): Record<string, string> {
   return { ...TS_SCALAR_MAP, ...(ir.scalars ?? {}) };
+}
+
+const SCALAR_WIRE_VALUES: ReadonlySet<string> = new Set([
+  "string", "number", "bigint", "boolean", "decimal", "date-time", "date", "any",
+]);
+
+/** v4.10.180 (ADR162): 校验 scalarWires（缺省回退同源 DEFAULT_SCALAR_WIRES，仅兼容测试/旧 IR；实际 extract 必带全量）。 */
+function resolveScalarWires(ir: ContractIR): Record<string, IrScalarWire> {
+  const raw = (ir as unknown as { scalarWires?: unknown }).scalarWires;
+  if (raw === undefined) return DEFAULT_SCALAR_WIRES;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("[tkwf-contract] IR scalarWires 必须为对象 → fail-loud。");
+  }
+  const record = raw as Record<string, unknown>;
+  const expectedKeys = Object.keys(DEFAULT_SCALAR_WIRES);
+  for (const key of expectedKeys) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) {
+      throw new Error(`[tkwf-contract] IR scalarWires 缺少已知标量 "${key}" → fail-loud。`);
+    }
+  }
+  for (const key of Object.keys(record)) {
+    if (!Object.prototype.hasOwnProperty.call(DEFAULT_SCALAR_WIRES, key)) {
+      throw new Error(`[tkwf-contract] IR scalarWires 含未知标量 "${key}" → fail-loud。`);
+    }
+    const value = record[key];
+    if (typeof value !== "string" || !SCALAR_WIRE_VALUES.has(value)) {
+      throw new Error(`[tkwf-contract] IR scalarWires.${key} 非法（${JSON.stringify(value)}）→ fail-loud。`);
+    }
+  }
+  return record as Record<string, IrScalarWire>;
+}
+
+function expectedOperatorFamily(
+  gqlType: string,
+  enumNames: Set<string>,
+  scalarWires: Record<string, IrScalarWire>,
+): IrQueryableEntityField["operatorFamily"] | null {
+  if (enumNames.has(gqlType)) return "enum";
+  const wire = scalarWires[gqlType];
+  switch (wire) {
+    case "string":
+      return "string";
+    case "number":
+    case "bigint":
+      return "number";
+    case "decimal":
+      return "decimal";
+    case "date-time":
+    case "date":
+      return "date";
+    case "boolean":
+      return "boolean";
+    default:
+      return null;
+  }
 }
 
 function assertIrForEmit(ir: ContractIR): void {
@@ -289,6 +346,8 @@ function operatorTypeFor(family: IrQueryableEntityField["operatorFamily"]): stri
       return "EnumFieldOperators";
     case "number":
       return "NumberFieldOperators";
+    case "decimal":
+      return "DecimalFieldOperators";
     case "date":
       return "DateFieldOperators";
     case "boolean":
@@ -298,14 +357,28 @@ function operatorTypeFor(family: IrQueryableEntityField["operatorFamily"]): stri
   }
 }
 
-function renderEntityQueryBuilder(entity: IrQueryableEntity): string {
+function renderEntityQueryBuilder(
+  entity: IrQueryableEntity,
+  scalarWires: Record<string, IrScalarWire>,
+  enumNames: Set<string>,
+): string {
   if (!entity.fields || entity.fields.length === 0) {
     throw new Error(`[tkwf-contract] 可查询实体 '${entity.name}' fields 为空 → fail-loud。`);
   }
+  const expectedFamilies = entity.fields.map((f) => {
+    const expected = expectedOperatorFamily(f.gqlType, enumNames, scalarWires);
+    if (!expected) {
+      throw new Error(`[tkwf-contract] 可查询实体 '${entity.name}' 字段 '${f.name}' 类型 '${f.gqlType}' 在 scalarWires 中无操作符族 → fail-loud。`);
+    }
+    if (f.operatorFamily !== expected) {
+      throw new Error(`[tkwf-contract] 可查询实体 '${entity.name}' 字段 '${f.name}' operatorFamily '${f.operatorFamily}' 与 scalarWires 不一致（期望 '${expected}'，gqlType=${f.gqlType}）→ fail-loud。`);
+    }
+    return expected;
+  });
   const fieldsInterface = [
     `export interface ${entity.name}Fields {`,
     ...entity.fields.map(
-      (f) => `  ${f.name}: ${operatorTypeFor(f.operatorFamily)}<${entity.name}Fields>;`,
+      (f, i) => `  ${f.name}: ${operatorTypeFor(expectedFamilies[i])}<${entity.name}Fields>;`,
     ),
     `}`,
   ].join("\n");
@@ -417,6 +490,10 @@ export function renderTsClient(ir: ContractIR): string {
   assertIrForEmit(ir);
 
   const scalarMap = buildScalarMap(ir);
+  const scalarWires = resolveScalarWires(ir);
+  if (scalarWires.Decimal === "decimal" && scalarMap.Decimal !== "string") {
+    throw new Error(`[tkwf-contract] config.scalars.Decimal 必须为 string（scalarWires.Decimal=decimal，Decimal 输出字符串线形态）→ fail-loud。`);
+  }
   const enumNames = new Set(ir.enums.map((e) => e.name));
   const operations = ir.operations;
   const queryOps = operations.filter((o) => o.kind === "query");
@@ -609,7 +686,7 @@ export function renderTsClient(ir: ContractIR): string {
     lines.push("// ===== QueryBuilder Types (V4.9.20) =====");
     lines.push('import { QueryBuilderBase, registerQueryBuilder } from "@tkwf/tsclient";');
     lines.push("import type {");
-    lines.push("  StringFieldOperators, NumberFieldOperators, EnumFieldOperators,");
+    lines.push("  StringFieldOperators, NumberFieldOperators, DecimalFieldOperators, EnumFieldOperators,");
     lines.push("  DateFieldOperators, BooleanFieldOperators,");
     lines.push("  OperationFilterInput, StringOperationFilterInput, BooleanOperationFilterInput,");
     lines.push("  EnumOperationFilterInput, Connection, Edge,");
@@ -618,7 +695,7 @@ export function renderTsClient(ir: ContractIR): string {
     lines.push("");
     for (const entity of entities) {
       lines.push("");
-      lines.push(renderEntityQueryBuilder(entity));
+      lines.push(renderEntityQueryBuilder(entity, scalarWires, enumNames));
     }
     lines.push("");
   }

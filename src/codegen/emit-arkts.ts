@@ -9,8 +9,10 @@ import type {
   IrField,
   IrOperation,
   IrQueryableEntity,
+  IrScalarWire,
   IrType,
 } from "./extract.js";
+import { DEFAULT_SCALAR_WIRES } from "./extract.js";
 
 export const ARKTS_CODEGEN_GENERATOR = "tkwf_arkts_codegen";
 export const ARKTS_CODEGEN_VERSION = "0.1.0";
@@ -515,16 +517,51 @@ function allocateArgs(
   return out;
 }
 
-function defaultOperatorFamily(gqlType: string, enumNames: Set<string>): string | null {
+const SCALAR_WIRE_VALUES: ReadonlySet<string> = new Set([
+  "string", "number", "bigint", "boolean", "decimal", "date-time", "date", "any",
+]);
+
+function resolveScalarWires(ir: ContractIR, ctx: ErrCtx): Record<string, IrScalarWire> {
+  const raw = (ir as unknown as Record<string, unknown>).scalarWires;
+  if (raw === undefined) return DEFAULT_SCALAR_WIRES;
+  if (!isRecord(raw)) fail(ctx, "IR scalarWires 必须为对象", `scalarWires=${JSON.stringify(raw)}`);
+  const record = raw as Record<string, unknown>;
+  for (const key of Object.keys(DEFAULT_SCALAR_WIRES)) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) {
+      fail(ctx, `IR scalarWires 缺少已知标量 "${key}"`, `scalarWires keys=${Object.keys(record).sort(cmp).join("|") || "-"}`);
+    }
+  }
+  for (const key of Object.keys(record)) {
+    if (!Object.prototype.hasOwnProperty.call(DEFAULT_SCALAR_WIRES, key)) {
+      fail(ctx, `IR scalarWires 含未知标量 "${key}"`, `scalarWires keys=${Object.keys(record).sort(cmp).join("|")}`);
+    }
+    const value = record[key];
+    if (typeof value !== "string" || !SCALAR_WIRE_VALUES.has(value)) {
+      fail(ctx, `IR scalarWires.${key} 非法`, `value=${JSON.stringify(value)}`);
+    }
+  }
+  return record as Record<string, IrScalarWire>;
+}
+
+function defaultOperatorFamily(
+  gqlType: string,
+  enumNames: Set<string>,
+  scalarWires: Record<string, IrScalarWire>,
+): string | null {
   if (enumNames.has(gqlType)) return "enum";
-  switch (gqlType) {
-    case "String": case "ID": case "UUID": case "Url": case "URL":
+  const wire = scalarWires[gqlType];
+  switch (wire) {
+    case "string":
       return "string";
-    case "Int": case "Float": case "Decimal": case "Long": case "Byte": case "Short":
+    case "number":
+    case "bigint":
       return "number";
-    case "DateTime": case "LocalDate":
+    case "decimal":
+      return "decimal";
+    case "date-time":
+    case "date":
       return "date";
-    case "Boolean":
+    case "boolean":
       return "boolean";
     default:
       return null;
@@ -613,6 +650,7 @@ function buildPlan(ir: ContractIR): Plan {
   if (!Array.isArray(ir.errorCodes)) fail(rootCtx, "IR errorCodes 缺失或不是数组", "errorCodes=" + JSON.stringify(typeof ir.errorCodes));
 
   // scalar overrides (F10)
+  const scalarWires = resolveScalarWires(ir, rootCtx);
   const scalars = new Map<string, ScalarOverride>();
   if (ir.scalars !== undefined) {
     if (!isRecord(ir.scalars)) fail(rootCtx, "IR scalars 必须为对象", `scalars=${JSON.stringify(ir.scalars)}`);
@@ -620,6 +658,13 @@ function buildPlan(ir: ContractIR): Plan {
       if (!validGraphQLName(key)) fail(rootCtx, `config.scalars 键 "${key}" 不是合法标量名`, `scalars key=${JSON.stringify(key)}`);
       if (typeof value !== "string" || !OVERRIDE_TOKENS.has(value)) {
         fail({ domain, type: key }, `不支持的 config.scalars token ${JSON.stringify(value)}（只允许 string/number/boolean/bigint/unknown）`, `scalars["${key}"]=${JSON.stringify(value)}`);
+      }
+      if (key === "Decimal" && scalarWires.Decimal === "decimal" && value !== "string") {
+        fail(
+          { domain, type: key },
+          "config.scalars.Decimal 必须为 string（scalarWires.Decimal=decimal，Decimal 输出字符串线形态）",
+          `scalars["Decimal"]=${JSON.stringify(value)}; scalarWires.Decimal=${scalarWires.Decimal}`,
+        );
       }
       scalars.set(key, { token: value, info: builtinScalar("String")! });
     }
@@ -1032,12 +1077,12 @@ function buildPlan(ir: ContractIR): Plan {
       if (typeof f.gqlType !== "string" || !f.gqlType.trim()) {
         fail(fctx, "可查询字段缺少 gqlType", `gqlType=${JSON.stringify(f.gqlType)}`);
       }
-      const expectedFamily = defaultOperatorFamily(f.gqlType, new Set(enumsByName.keys()));
+      const expectedFamily = defaultOperatorFamily(f.gqlType, new Set(enumsByName.keys()), scalarWires);
       if (!expectedFamily) {
         fail(fctx, `可查询字段类型 "${f.gqlType}" 无操作符族`, `gqlType=${f.gqlType}`);
       }
       if (f.operatorFamily !== expectedFamily) {
-        fail(fctx, `operatorFamily 与 gqlType 不一致（extract 口径）`, `operatorFamily=${String(f.operatorFamily)}; expected=${expectedFamily}; gqlType=${f.gqlType}`);
+        fail(fctx, `operatorFamily 与 scalarWires/gqlType 不一致（extract 口径）`, `operatorFamily=${String(f.operatorFamily)}; expected=${expectedFamily}; gqlType=${f.gqlType}`);
       }
       // operator class by resolved type (scalars override first)
       let operatorClass: string;

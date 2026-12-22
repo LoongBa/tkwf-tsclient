@@ -71,8 +71,9 @@ describe("S1.3 TS client emitter (IR only)", () => {
     // QueryBuilder 来自 IR（resolverField/defaultFields/fields）
     expect(ts).toContain("export interface PaymentLogFields {");
     expect(ts).toContain("  status: EnumFieldOperators<PaymentLogFields>;");
+    expect(ts).toContain("  amount: DecimalFieldOperators<PaymentLogFields>;");
     expect(ts).toContain("  remark: StringFieldOperators<PaymentLogFields>;");
-    expect(ts).toContain("  StringFieldOperators, NumberFieldOperators, EnumFieldOperators,");
+    expect(ts).toContain("  StringFieldOperators, NumberFieldOperators, DecimalFieldOperators, EnumFieldOperators,");
     expect(ts).toContain('      status: "@tkwf/enum",');
     expect(ts).toContain('      remark: "String",');
     expect(ts).toContain('return ["id", "amount", "paymentTime", "status", "remark", "tags"];');
@@ -219,6 +220,34 @@ describe("S1.3 TS client emitter (IR only)", () => {
     expect(doc).toContain("| `/payment-logs` | `paymentLog`, `listPaymentLogs` |");
     // ignoredFields 生效（LoginPayload.isFromPersistentSource 不在 DTO 展开中）
     expect(doc).not.toContain("`isFromPersistentSource`");
+  });
+
+  it("v4.10.180: validates scalarWires / decimal family and config.scalars.Decimal conflict", async () => {
+    const ir = await loadIr();
+    const clone = structuredClone(ir);
+    // per-field family mismatch with scalarWires
+    clone.queryableEntities.find((e) => e.name === "PaymentLog")!.fields.find((f) => f.name === "amount")!.operatorFamily = "number";
+    expect(() => renderTsClient(clone)).toThrow(/operatorFamily.*scalarWires/);
+
+    // scalarWires missing key
+    const missing = structuredClone(ir) as ContractIR & { scalarWires: Record<string, unknown> };
+    delete missing.scalarWires.Decimal;
+    expect(() => renderTsClient(missing)).toThrow(/scalarWires.*Decimal/);
+
+    // scalarWires invalid value
+    const badWire = structuredClone(ir) as ContractIR & { scalarWires: Record<string, unknown> };
+    badWire.scalarWires.Decimal = "float";
+    expect(() => renderTsClient(badWire)).toThrow(/scalarWires\.Decimal/);
+
+    // config.scalars.Decimal non-string conflicts with wire decimal
+    const badOverride = structuredClone(ir);
+    badOverride.scalars = { Decimal: "number" };
+    expect(() => renderTsClient(badOverride)).toThrow(/config\.scalars\.Decimal.*string/);
+
+    // old IR (scalarWires absent) still allowed only with consistent decimal field family
+    const legacy = structuredClone(ir);
+    delete legacy.scalarWires;
+    expect(renderTsClient(legacy)).toContain("amount: DecimalFieldOperators<PaymentLogFields>");
   });
 
   it("fails loud on invalid IR (missing hash/service/fields/operations)", async () => {

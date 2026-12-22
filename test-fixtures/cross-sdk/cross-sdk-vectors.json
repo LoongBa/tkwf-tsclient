@@ -1,5 +1,5 @@
 {
-  "fixtureVersion": 4,
+  "fixtureVersion": 5,
   "description": "Language-neutral TKWF client SDK cross-language vectors shared byte-identically by TypeScript, Dart and ArkTS SDKs.",
   "errorMappings": [
     {
@@ -418,6 +418,9 @@
     "enumFields": [
       "status"
     ],
+    "decimalFields": [
+      "amount"
+    ],
     "cases": [
       {
         "name": "default document",
@@ -466,7 +469,7 @@
             "op": "where",
             "field": "amount",
             "operator": "gt",
-            "value": 100
+            "value": "100"
           },
           {
             "op": "where",
@@ -552,7 +555,7 @@
               "id": 1,
               "userName": "alice",
               "status": "Active",
-              "amount": 12.5,
+              "amount": "12.5",
               "createTime": "2026-01-01T00:00:00.000Z",
               "isDeleted": false
             }
@@ -628,6 +631,32 @@
           }
         ],
         "expectedDocument": "query { mockEntity(first: 100 where: { userName: { eq: \"Active\" } }) { totalCount nodes { id userName status amount createTime isDeleted } pageInfo { endCursor hasNextPage } } }"
+      },
+      {
+        "name": "decimal filter accepts decimal string and emits raw token",
+        "steps": [
+          {
+            "op": "where",
+            "field": "amount",
+            "operator": "gt",
+            "value": "100"
+          }
+        ],
+        "expectedDocument": "query { mockEntity(first: 100 where: { amount: { gt: 100 } }) { totalCount nodes { id userName status amount createTime isDeleted } pageInfo { endCursor hasNextPage } } }"
+      },
+      {
+        "name": "decimal invalid GraphQL literal fails loud",
+        "steps": [
+          {
+            "op": "where",
+            "field": "amount",
+            "operator": "gt",
+            "value": "12."
+          }
+        ],
+        "expectedError": {
+          "code": "INVALID_ARGUMENT"
+        }
       }
     ]
   },

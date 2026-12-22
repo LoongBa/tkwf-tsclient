@@ -117,10 +117,32 @@ export interface IrEnum {
   values: string[];
 }
 
+export type IrScalarWire = "string" | "number" | "bigint" | "boolean" | "decimal" | "date-time" | "date" | "any";
+
+/** v4.10.180 (ADR162): 已知 GraphQL 标量 → 线形态单源映射（确定性键序；extract 全量输出）。 */
+export const DEFAULT_SCALAR_WIRES: Record<string, IrScalarWire> = {
+  String: "string",
+  ID: "string",
+  UUID: "string",
+  Url: "string",
+  URL: "string",
+  Int: "number",
+  Float: "number",
+  Byte: "number",
+  Short: "number",
+  Long: "bigint",
+  Decimal: "decimal",
+  DateTime: "date-time",
+  LocalDate: "date",
+  Boolean: "boolean",
+  Any: "any",
+  JSON: "any",
+};
+
 export interface IrQueryableEntityField {
   name: string;
   gqlType: string;
-  operatorFamily: "string" | "number" | "date" | "boolean" | "enum";
+  operatorFamily: "string" | "number" | "decimal" | "date" | "boolean" | "enum";
 }
 
 export interface IrQueryableEntity {
@@ -164,6 +186,8 @@ export interface ContractIR {
   domain: string;
   /** 标量 → TS 类型覆盖（消费方 config.scalars；emitter 在默认映射之上合并） */
   scalars?: Record<string, string>;
+  /** v4.10.180 (ADR162): 已知标量线形态（固定全量映射；四端 emitter 消费做一致性校验） */
+  scalarWires?: Record<string, IrScalarWire>;
   /** 文档渲染配置（消费方 config.doc；进入 IR 以保持 emitter 只读 IR） */
   doc?: CodegenDocConfig;
   /** 暴露状态清单（消费方 config.exposureStatus；供文档缺口表使用） */
@@ -325,7 +349,9 @@ function operatorFamilyFor(gqlType: string, enumNames: Set<string>): IrQueryable
   switch (gqlType) {
     case "String": case "ID": case "Url": case "URL": case "UUID":
       return "string";
-    case "Int": case "Float": case "Decimal": case "Long": case "Byte": case "Short":
+    case "Decimal":
+      return "decimal";
+    case "Int": case "Float": case "Long": case "Byte": case "Short":
       return "number";
     case "DateTime": case "LocalDate":
       return "date";
@@ -774,6 +800,7 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
     schemaHash,
     domain,
     ...(scalars ? { scalars } : {}),
+    scalarWires: { ...DEFAULT_SCALAR_WIRES },
     ...(doc ? { doc } : {}),
     ...(exposureStatus ? { exposureStatus } : {}),
     ...(parsed.unions && parsed.unions.length > 0 ? { unions: parsed.unions } : {}),
