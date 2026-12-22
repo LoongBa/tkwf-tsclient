@@ -1,6 +1,6 @@
 {
   "name": "@tkwf/tsclient",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "author": "LoongBa",
   "license": "MIT",
   "description": "TypeScript Domain client SDK for TKWF — GraphQL / REST transport, RPC proxy, session management",
@@ -19,6 +19,10 @@
     "./cache": {
       "types": "./dist/cache.d.ts",
       "import": "./dist/cache.js"
+    },
+    "./decimal-pattern": {
+      "types": "./dist/decimal-pattern.d.ts",
+      "import": "./dist/decimal-pattern.js"
     },
     "./codegen": {
       "types": "./dist/codegen/index.d.ts",

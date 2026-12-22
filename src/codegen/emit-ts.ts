@@ -260,6 +260,11 @@ function generateSchemaTypes(
     const bodyLines: string[] = [`export interface ${typeName} {`];
     for (const f of fields) {
       const resolved = resolveType(f.gqlType, depth + 1);
+      if (f.gqlType === "Decimal") {
+        // v4.10.181 (ADR163): Decimal 字段精确元数据标记（单行 JSDoc，紧邻属性前、同缩进）——
+        // tsclient-mock gen-mock-handlers 消费为 kind:"decimal"，不再依赖字段名启发式。
+        bodyLines.push("  /** @tkwf/decimal */");
+      }
       if (resolved) {
         const tsType = renderTsTypeValue(resolved, f.isList, f.isNonNull, f.listElemNonNull);
         bodyLines.push(`  ${f.name}: ${tsType};`);

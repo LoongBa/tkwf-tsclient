@@ -5,8 +5,10 @@ import { DomainClientError } from "./domain-client-error";
 import type { Transport, TkwfCallOptions } from "./transport";
 import { PagedResponse, AggregateResponse, AggregateFieldsBuilder, GroupBuilder, GraphQLRawLiteral, ENUM_META_TYPE } from "./query-builder-types";
 import type { PredicateNode, SortNode, StringFieldOperators, NumberFieldOperators, DecimalFieldOperators, DateFieldOperators, BooleanFieldOperators, EnumFieldOperators } from "./query-builder-types";
+import { GRAPHQL_DECIMAL_LITERAL_PATTERN } from "./decimal-pattern";
 
 export { ENUM_META_TYPE };
+export { GRAPHQL_DECIMAL_LITERAL_PATTERN } from "./decimal-pattern";
 
 // ── 操作符工厂（v1.0.5 从 codegen 产物迁移至 SDK） ──
 
@@ -14,7 +16,6 @@ export function dummyAsc(this: SortNode): SortNode { return { field: this.field,
 export function dummyDesc(this: SortNode): SortNode { return { field: this.field, isDesc: true, asc: this.asc, desc: this.desc }; }
 
 const GRAPHQL_ENUM_NAME_PATTERN = /^[_A-Za-z][_0-9A-Za-z]*$/;
-const GRAPHQL_DECIMAL_LITERAL_PATTERN = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
 function literalText(value: unknown): string {
   try {

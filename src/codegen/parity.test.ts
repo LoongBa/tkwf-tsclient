@@ -188,13 +188,13 @@ describe("S1.4 parity guardrail (legacy ts-client.g.ts vs IR output)", () => {
     expect(ts).toContain("// contractHash: sha256:");
   });
 
-  it("keeps no-open-codes output byte-identical (frozen SHA-256 baseline, v4.10.174; re-baselined v4.10.179 enum raw literal + v4.10.180 Decimal)", async () => {
+  it("keeps no-open-codes output byte-identical (frozen SHA-256 baseline, v4.10.174; re-baselined v4.10.179 enum raw literal + v4.10.180 Decimal + v4.10.181 @tkwf/decimal marker)", async () => {
     const { ir, ts } = await buildModernTs();
     expect(ir.errorCodes.filter((entry) => entry.category === "consumer")).toEqual([]);
     expect(ts).not.toContain("ContractErrorCodes");
-    expect(Buffer.byteLength(ts, "utf8")).toBe(9023);
+    expect(Buffer.byteLength(ts, "utf8")).toBe(9046);
     expect(createHash("sha256").update(ts, "utf8").digest("hex"))
-      .toBe("c7462fd71967b08c6c5d4c4bf234bb19ae4684ad3def51409527fa5e9d55a490");
+      .toBe("5869df44f7b9441402ed59a6218fc5b9a1d1878a54f134361bd7f477f509cdfd");
   });
 
   it("guardrail can go red (detects selection / method signature / query builder drift)", async () => {

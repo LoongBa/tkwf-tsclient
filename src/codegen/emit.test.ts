@@ -97,6 +97,63 @@ describe("S1.3 TS client emitter (IR only)", () => {
     expect(ts).toContain("  ids: Array<number>;");
   });
 
+  it("v4.10.181 (ADR163): emits @tkwf/decimal marker only before DTO type-interface Decimal fields (scalar + list), not Args", async () => {
+    const ir = await loadIr();
+    const baseTs = renderTsClient(ir);
+    // 与 mock parse-doc/parse-dto 消费的精确片段一致（属性前紧邻一行、同缩进）
+    expect(baseTs).toContain("  /** @tkwf/decimal */\n  amount: string;");
+    expect(baseTs.split("@tkwf/decimal").length - 1).toBe(1);
+
+    const mutated = structuredClone(ir);
+    const paymentLog = mutated.types.find((t) => t.name === "PaymentLog")!;
+    paymentLog.fields.push(
+      {
+        name: "optionalAmount",
+        gqlType: "Decimal",
+        isNonNull: false,
+        isList: false,
+        isScalar: true,
+      },
+      {
+        name: "amounts",
+        gqlType: "Decimal",
+        isNonNull: true,
+        isList: true,
+        listElemNonNull: true,
+        isScalar: true,
+      },
+      {
+        name: "nullableAmounts",
+        gqlType: "Decimal",
+        isNonNull: false,
+        isList: true,
+        listElemNonNull: false,
+        isScalar: true,
+      },
+    );
+    const listOp = mutated.operations.find((o) => o.field === "listPaymentLogs")!;
+    listOp.args.push({
+      name: "amount",
+      gqlType: "Decimal",
+      isNonNull: true,
+      isList: false,
+      variableType: "Decimal!",
+    });
+    const ts = renderTsClient(mutated);
+    // 真实 emitter 形态：标量/可空标量/列表/可空列表含可空元素；列表 Decimal 字段同样带标记（isList 不影响标记）
+    expect(ts).toContain("  /** @tkwf/decimal */\n  optionalAmount: string | null;");
+    expect(ts).toContain("  /** @tkwf/decimal */\n  amounts: Array<string>;");
+    expect(ts).toContain("  /** @tkwf/decimal */\n  nullableAmounts: Array<string | null> | null;");
+    const argsStart = ts.indexOf("export interface ListPaymentLogsArgs {");
+    expect(argsStart).toBeGreaterThan(0);
+    const argsEnd = ts.indexOf("\n}", argsStart);
+    const argsBlock = ts.slice(argsStart, argsEnd);
+    expect(argsBlock).toContain("  amount: string;");
+    expect(argsBlock).not.toContain("@tkwf/decimal");
+    // 原 PaymentLog.amount + 新增 3 个 DTO 字段（Args 不发）
+    expect(ts.split("@tkwf/decimal").length - 1).toBe(4);
+  });
+
   it("v4.10.174: emitted restOperations drives RestTransport (emit -> runtime chain)", async () => {
     const ir = await loadIr();
     const ts = renderTsClient(ir);
