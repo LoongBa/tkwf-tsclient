@@ -14,6 +14,7 @@ import {
   ARKTS_CODEGEN_VERSION,
   ARKTS_CONTRACT_FILES,
   TKWFSDK_EXPORTED_NAMES,
+  DEFAULT_SCALAR_WIRES,
   type ContractIR,
   type ErrorCodesLike,
 } from "./index";
@@ -191,27 +192,12 @@ describe("ArkTS emitter (shared IR -> 9 contract files)", () => {
     // 本测试只验证 ArkTS emitter 对真实 DMP schema 结构的回归：在受控副本上补齐新元数据，
     // 不修改/依赖消费方仓库的未提交改动（MAJOR-1 闭环）。
     const rawIr = JSON.parse(readFileSync(dmpIrPath, "utf8")) as ContractIR;
+    const rawWires = (rawIr.scalarWires ?? {}) as Record<string, unknown>;
+    const missingKnownWire = Object.keys(DEFAULT_SCALAR_WIRES).some((key) => !(key in rawWires));
     let ir = rawIr;
-    if (rawIr.scalarWires === undefined) {
+    if (rawIr.scalarWires === undefined || missingKnownWire) {
       const normalized = structuredClone(rawIr);
-      normalized.scalarWires = {
-        String: "string",
-        ID: "string",
-        UUID: "string",
-        Url: "string",
-        URL: "string",
-        Int: "number",
-        Float: "number",
-        Byte: "number",
-        Short: "number",
-        Long: "bigint",
-        Decimal: "decimal",
-        DateTime: "date-time",
-        LocalDate: "date",
-        Boolean: "boolean",
-        Any: "any",
-        JSON: "any",
-      };
+      normalized.scalarWires = { ...DEFAULT_SCALAR_WIRES, ...rawWires };
       for (const entity of normalized.queryableEntities) {
         for (const field of entity.fields) {
           if (field.gqlType === "Decimal" && field.operatorFamily === "number") {
@@ -516,7 +502,7 @@ describe("ArkTS emitter (shared IR -> 9 contract files)", () => {
       mutateIr((ir) => {
         ir.scalarWires = {
           String: "string", ID: "string", UUID: "string", Url: "string", URL: "string",
-          Int: "number", Float: "number", Byte: "number", Short: "number",
+          Int: "number", Float: "number", Byte: "number", Short: "number", UnsignedByte: "number",
           Long: "bigint", Decimal: "float" as never, DateTime: "date-time", LocalDate: "date",
           Boolean: "boolean", Any: "any", JSON: "any",
         };

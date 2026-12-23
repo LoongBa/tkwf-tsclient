@@ -35,6 +35,7 @@ import { PagedResponse as PagedResponseClass, AggregateFieldsBuilder, GroupBuild
 import { GraphQLTransport } from "./transport";
 import type { Transport, TkwfCallOptions } from "./transport";
 import { DomainClientError } from "./domain-client-error";
+import { KNOWN_SCALARS } from "./codegen/scalar-registry";
 
 // ── 模拟实体类型（codegen 应生成等价类型） ──
 
@@ -547,6 +548,29 @@ describe("QueryBuilder", () => {
     // dummyAsc/dummyDesc 为纯函数，返回新的 SortNode
     expect(typeof dummyAsc).toBe("function");
     expect(typeof dummyDesc).toBe("function");
+  });
+
+  it("v4.10.184: createOperators routes via scalar registry wire (UnsignedByte number; no hand-written list drift)", () => {
+    const flagsOps = createOperators<any>("flags", "UnsignedByte", {});
+    expect(flagsOps.gt(5).toFilter()).toEqual({ flags: { gt: 5 } });
+    expect(flagsOps.contains).toBeUndefined();
+    expect(createOperators<any>("id", "Long", {}).gte(10).toFilter()).toEqual({ id: { gte: 10 } });
+    expect(typeof createOperators<any>("link", "URL", {}).contains).toBe("function");
+
+    for (const [name, def] of Object.entries(KNOWN_SCALARS)) {
+      const ops = createOperators<any>(name, name, {});
+      if (def.wire === "string") {
+        expect(typeof ops.contains, `${name} string`).toBe("function");
+      } else if (def.wire === "number" || def.wire === "bigint") {
+        expect(typeof ops.gt, `${name} number`).toBe("function");
+        expect(ops.contains, `${name} no string ops`).toBeUndefined();
+      } else if (def.wire === "decimal" || def.wire === "date-time" || def.wire === "date") {
+        expect(typeof ops.gt, `${name} comparable`).toBe("function");
+        expect(ops.contains, `${name} no string ops`).toBeUndefined();
+      } else if (def.wire === "boolean") {
+        expect(typeof ops.isTrue, `${name} boolean`).toBe("function");
+      }
+    }
   });
 
   // ── v1.0.7: 操作符补齐（isNull/isNotNull） ──

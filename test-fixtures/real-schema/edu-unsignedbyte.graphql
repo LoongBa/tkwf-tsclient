@@ -1,0 +1,37 @@
+"The `UnsignedByte` scalar type represents an unsigned 8-bit integer."
+scalar UnsignedByte
+  @specifiedBy(url: "https://scalars.graphql.org/chillicream/unsigned-byte.html")
+
+"The `Any` scalar type."
+scalar Any @specifiedBy(url: "https://scalars.graphql.org/chillicream/any.html")
+
+scalar Url @specifiedBy(url: "https://scalars.graphql.org/chillicream/url.html")
+
+"导入题目请求 DTO（EduPlatform 真实形态裁剪）"
+input ImportQuestionsReqDtoInput {
+  "题库业务键"
+  bankId: String!
+  "上传文件（.txt/.json，WebApi 层二进制）"
+  file: [UnsignedByte!]
+  "批量粘贴文本（txt 格式 问题###答案）"
+  rawText: String
+  "扩展载荷"
+  payload: Any
+  "来源链接"
+  sourceUrl: Url
+}
+
+type ImportQuestionsResult {
+  ok: Boolean!
+  bytes: [UnsignedByte!]
+  meta: Any
+  sourceUrl: Url
+}
+
+type Query {
+  ping: Boolean!
+}
+
+type Mutation {
+  importQuestions(input: ImportQuestionsReqDtoInput!): ImportQuestionsResult!
+}

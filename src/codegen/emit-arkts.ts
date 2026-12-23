@@ -209,7 +209,7 @@ function builtinScalar(gqlType: string): ScalarInfo | null {
   switch (gqlType) {
     case "String": case "ID": case "UUID": case "Url": case "URL":
       return { kind: "string", typeText: "string", read: "readString", readNullable: "readNullableString", encoder: null };
-    case "Int": case "Byte": case "Short":
+    case "Int": case "Byte": case "Short": case "UnsignedByte":
       return { kind: "number", typeText: "number", read: "readInt", readNullable: "readNullableInt", encoder: null };
     case "Float":
       return { kind: "number", typeText: "number", read: "readFloat", readNullable: "readNullableFloat", encoder: null };

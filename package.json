@@ -1,6 +1,6 @@
 {
   "name": "@tkwf/tsclient",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "author": "LoongBa",
   "license": "MIT",
   "description": "TypeScript Domain client SDK for TKWF — GraphQL / REST transport, RPC proxy, session management",
@@ -27,6 +27,10 @@
     "./codegen": {
       "types": "./dist/codegen/index.d.ts",
       "import": "./dist/codegen/index.js"
+    },
+    "./cli": {
+      "types": "./dist/cli/tkwf-contract.d.ts",
+      "import": "./dist/cli/tkwf-contract.js"
     }
   },
   "bin": {

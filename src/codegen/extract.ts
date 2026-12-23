@@ -10,6 +10,14 @@ import {
   type ParsedField,
   type ParsedArg,
 } from "./schema-parser.js";
+import {
+  DEFAULT_SCALAR_WIRES,
+  KNOWN_SCALAR_NAMES,
+  type IrScalarWire,
+} from "./scalar-registry.js";
+
+export { DEFAULT_SCALAR_WIRES, KNOWN_SCALAR_NAMES } from "./scalar-registry.js";
+export type { IrScalarWire } from "./scalar-registry.js";
 
 export interface IrArg {
   name: string;
@@ -116,28 +124,6 @@ export interface IrEnum {
   name: string;
   values: string[];
 }
-
-export type IrScalarWire = "string" | "number" | "bigint" | "boolean" | "decimal" | "date-time" | "date" | "any";
-
-/** v4.10.180 (ADR162): 已知 GraphQL 标量 → 线形态单源映射（确定性键序；extract 全量输出）。 */
-export const DEFAULT_SCALAR_WIRES: Record<string, IrScalarWire> = {
-  String: "string",
-  ID: "string",
-  UUID: "string",
-  Url: "string",
-  URL: "string",
-  Int: "number",
-  Float: "number",
-  Byte: "number",
-  Short: "number",
-  Long: "bigint",
-  Decimal: "decimal",
-  DateTime: "date-time",
-  LocalDate: "date",
-  Boolean: "boolean",
-  Any: "any",
-  JSON: "any",
-};
 
 export interface IrQueryableEntityField {
   name: string;
@@ -263,11 +249,6 @@ export interface ExtractContractOptions {
   domain?: string;
 }
 
-const SCALAR_NAMES = new Set([
-  "String", "Int", "Float", "Boolean", "ID",
-  "Long", "DateTime", "LocalDate", "Decimal", "UUID", "URL", "Url", "Byte", "JSON", "Short", "Any",
-]);
-
 const SKIP_METHODS = new Set(["toDto", "toEntity", "applyToEntity"]);
 const MAX_SELECTION_DEPTH = 3;
 
@@ -313,6 +294,7 @@ function buildSelectionMap(
   parsed: ParsedSchema,
   typesByName: Map<string, ParsedType>,
   enumNames: Set<string>,
+  scalarNames: ReadonlySet<string>,
 ): Map<string, string> {
   const build = (typeName: string, depth: number, visited: Set<string>): string => {
     if (depth > MAX_SELECTION_DEPTH) return "";
@@ -324,7 +306,7 @@ function buildSelectionMap(
     const parts: string[] = [];
     for (const f of type.fields) {
       if (SKIP_METHODS.has(f.name)) continue;
-      if (SCALAR_NAMES.has(f.gqlType) || enumNames.has(f.gqlType)) {
+      if (scalarNames.has(f.gqlType) || enumNames.has(f.gqlType)) {
         parts.push(f.name);
       } else {
         const nested = build(f.gqlType, depth + 1, nextVisited);
@@ -337,28 +319,80 @@ function buildSelectionMap(
   const map = new Map<string, string>();
   for (const op of parsed.operations) {
     if (!op.returnType) continue;
-    if (SCALAR_NAMES.has(op.returnType) || enumNames.has(op.returnType)) continue;
+    if (scalarNames.has(op.returnType) || enumNames.has(op.returnType)) continue;
     const sel = build(op.returnType, 0, new Set());
     if (sel) map.set(op.name, sel);
   }
   return map;
 }
 
-function operatorFamilyFor(gqlType: string, enumNames: Set<string>): IrQueryableEntityField["operatorFamily"] | null {
+/** v4.10.184: operatorFamily 由单源 scalarWires 派生（bigint→number 与 emit-ts/emit-arkts 口径一致）。 */
+function operatorFamilyFor(
+  gqlType: string,
+  enumNames: Set<string>,
+  scalarWires: Record<string, IrScalarWire> = DEFAULT_SCALAR_WIRES,
+): IrQueryableEntityField["operatorFamily"] | null {
   if (enumNames.has(gqlType)) return "enum";
-  switch (gqlType) {
-    case "String": case "ID": case "Url": case "URL": case "UUID":
+  switch (scalarWires[gqlType]) {
+    case "string":
       return "string";
-    case "Decimal":
-      return "decimal";
-    case "Int": case "Float": case "Long": case "Byte": case "Short":
+    case "number":
+    case "bigint":
       return "number";
-    case "DateTime": case "LocalDate":
+    case "decimal":
+      return "decimal";
+    case "date-time":
+    case "date":
       return "date";
-    case "Boolean":
+    case "boolean":
       return "boolean";
     default:
       return null;
+  }
+}
+
+/**
+ * v4.10.184 (R1 C1/R2-3): 标量完整性 fail-loud。
+ * 1) schema 声明的每个标量必须已收录于默认标量注册表，或在 config.scalars 显式映射；
+ * 2) 操作/字段引用的叶子类型必须定义于 types/enums/unions 或在标量映射中（避免 emitter 产出未定义 TS 类型）。
+ */
+function validateScalarCoverage(
+  parsed: ParsedSchema,
+  typesByName: Map<string, ParsedType>,
+  enumNames: Set<string>,
+  configScalarNames: ReadonlySet<string>,
+): void {
+  for (const name of (parsed.scalars ?? []).slice().sort()) {
+    if (!KNOWN_SCALAR_NAMES.has(name) && !configScalarNames.has(name)) {
+      throw new Error(
+        `[tkwf-contract] schema 标量 '${name}' 未收录于默认标量映射且未在 config.scalars 显式映射 → fail-loud（避免 emitter 产出未定义 TS 类型）。` +
+          `请在 @tkwf/tsclient 标量注册表补充或配置 config.scalars["${name}"]。`,
+      );
+    }
+  }
+  const unions = new Set(parsed.unions ?? []);
+  const referenced = new Set<string>();
+  for (const op of parsed.operations) {
+    if (op.returnType) referenced.add(op.returnType);
+    for (const arg of op.args) referenced.add(arg.gqlType);
+  }
+  for (const t of parsed.types) {
+    for (const f of t.fields) referenced.add(f.gqlType);
+  }
+  for (const name of [...referenced].sort()) {
+    if (!name || name.startsWith("__")) continue;
+    if (
+      typesByName.has(name) ||
+      enumNames.has(name) ||
+      unions.has(name) ||
+      KNOWN_SCALAR_NAMES.has(name) ||
+      configScalarNames.has(name)
+    ) {
+      continue;
+    }
+    throw new Error(
+      `[tkwf-contract] schema 引用了未定义的类型/标量 '${name}'（既未定义于 schema types/enums/unions，也不在标量默认注册表或 config.scalars）→ fail-loud。`,
+    );
   }
 }
 
@@ -380,7 +414,7 @@ function buildQueryableEntities(
     const fields: IrQueryableEntityField[] = [];
     for (const f of entityType.fields) {
       if (SKIP_METHODS.has(f.name)) continue;
-      const family = operatorFamilyFor(f.gqlType, enumNames);
+      const family = operatorFamilyFor(f.gqlType, enumNames, DEFAULT_SCALAR_WIRES);
       if (family) fields.push({ name: f.name, gqlType: f.gqlType, operatorFamily: family });
     }
     if (fields.length === 0) continue;
@@ -408,6 +442,32 @@ function buildQueryableEntities(
     });
   }
   return entities;
+}
+
+/**
+ * v4.10.184: 从 queryableEntities 自动推导 VEntity 分组（resolverField 与 <Entity>_aggregate → 实体名）。
+ * 显式 groupOverrides 与 api-contract controller 分组仍优先；推导键冲突 fail-loud。
+ */
+function buildDerivedEntityGroups(
+  entities: IrQueryableEntity[],
+  schemaOpNames: ReadonlySet<string>,
+): Map<string, string> {
+  const map = new Map<string, string>();
+  const add = (field: string, serviceName: string): void => {
+    const existing = map.get(field);
+    if (existing !== undefined && existing !== serviceName) {
+      throw new Error(
+        `[tkwf-contract] queryableEntities 自动推导分组键冲突：操作 '${field}' 同时映射到 '${existing}' 与 '${serviceName}' → fail-loud。`,
+      );
+    }
+    map.set(field, serviceName);
+  };
+  for (const entity of entities) {
+    add(entity.resolverField, entity.name);
+    const aggregateField = `${entity.name}_aggregate`;
+    if (schemaOpNames.has(aggregateField)) add(aggregateField, entity.name);
+  }
+  return map;
 }
 
 function sortedRecord<T>(record: Record<string, T>): Record<string, T> {
@@ -570,11 +630,21 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
   if (parsed.operations.length === 0) throw new Error("[tkwf-contract] schema 中无任何 Query/Mutation 操作。");
 
   const { typesByName, enumNames } = buildTypeMaps(parsed);
-  const selectionMap = buildSelectionMap(parsed, typesByName, enumNames);
+  const scalars = normalizeScalars(config.scalars);
+  const configScalarNames = new Set(Object.keys(scalars ?? {}));
+  validateScalarCoverage(parsed, typesByName, enumNames, configScalarNames);
+  const effectiveScalarNames = new Set<string>([
+    ...KNOWN_SCALAR_NAMES,
+    ...(parsed.scalars ?? []),
+    ...configScalarNames,
+  ]);
+  const selectionMap = buildSelectionMap(parsed, typesByName, enumNames, effectiveScalarNames);
+  const queryableEntities = buildQueryableEntities(parsed, typesByName, enumNames);
 
   const exposure = config.exposureStatus ?? {};
   const groupOverrides = config.groupOverrides ?? {};
   const schemaOpNames = new Set(parsed.operations.map((o) => o.name));
+  const derivedEntityGroups = buildDerivedEntityGroups(queryableEntities, schemaOpNames);
   for (const [field, serviceName] of Object.entries(groupOverrides)) {
     if (!schemaOpNames.has(field)) {
       throw new Error(`[tkwf-contract] config.groupOverrides['${field}'] 未命中任何 schema 操作 → fail-loud。`);
@@ -586,7 +656,6 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
       throw new Error(`[tkwf-contract] groupOverrides['${field}'] 服务分组名称为空 → fail-loud。`);
     }
   }
-  const scalars = normalizeScalars(config.scalars);
   const doc = normalizeDocConfig(config.doc);
   const exposureStatus = Object.keys(exposure).length > 0 ? sortedRecord(exposure) : undefined;
   const operations: IrOperation[] = [];
@@ -596,10 +665,12 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
     const exposed = exposedByField.get(op.name);
     const controller = exposed ? exposed.controller.name : undefined;
     const contractMethod = exposed?.method;
-    const service = override ?? (controller ? normalizeControllerName(controller) : undefined);
+    const service =
+      override ??
+      (controller ? normalizeControllerName(controller) : derivedEntityGroups.get(op.name));
     if (!service) {
       throw new Error(
-        `[tkwf-contract] 操作 '${op.name}' 缺少权威服务分组（api-contract exposed methods 未覆盖且无 groupOverrides 显式覆盖）→ fail-loud。`,
+        `[tkwf-contract] 操作 '${op.name}' 缺少权威服务分组（api-contract exposed methods 未覆盖、无 groupOverrides 显式覆盖且非 queryableEntities 自动推导操作）→ fail-loud。`,
       );
     }
     const args: IrArg[] = op.args.map((a) => ({
@@ -706,8 +777,6 @@ export async function extractContractIR(options: ExtractContractOptions): Promis
   const enums: IrEnum[] = parsed.types
     .filter((t) => t.kind === "enum")
     .map((t) => ({ name: t.name, values: t.enumValues ?? [] }));
-
-  const queryableEntities = buildQueryableEntities(parsed, typesByName, enumNames);
 
   const seenSourceNames = new Set<string>();
   const seenSourceCodes = new Set<string>();

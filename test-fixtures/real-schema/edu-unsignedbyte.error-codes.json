@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 2,
+  "sourceHash": "sha256:real-schema-crop",
+  "codes": [
+    {
+      "name": "ValidationError",
+      "code": "VALIDATION_ERROR",
+      "category": "validation",
+      "description": "validation",
+      "defaultHandling": "showMessage"
+    }
+  ]
+}

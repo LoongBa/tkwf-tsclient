@@ -12,13 +12,14 @@ import type {
   TypeNode, NamedTypeNode, ListTypeNode, NonNullTypeNode,
   StringValueNode,
   UnionTypeDefinitionNode,
+  ScalarTypeDefinitionNode,
 } from "graphql";
+import { KNOWN_SCALAR_NAMES, type KnownScalarName } from "./scalar-registry.js";
 
 // ── 导出类型 ──
 
-export type GraphQLScalar =
-  | "String" | "Int" | "Float" | "Boolean" | "ID" | "Long"
-  | "DateTime" | "LocalDate" | "Decimal" | "UUID" | "URL" | "Byte" | "JSON" | "Short";
+/** v4.10.184: 已知标量联合由单源注册表派生（不再手写名单，含 UnsignedByte/Any/Url）。 */
+export type GraphQLScalar = KnownScalarName;
 
 export interface ParsedArg {
   name: string;
@@ -76,15 +77,10 @@ export interface ParsedSchema {
   types: ParsedType[];
   /** v4.10.170：SDL union 类型名（additive，无 union 时省略） */
   unions?: string[];
+  /** v4.10.184：SDL 声明的 `scalar X` 名称（additive；无声明时省略；声明顺序去重） */
+  scalars?: string[];
   source: string;
 }
-
-// ── 内部常量 ──
-
-const SCALAR_SET = new Set<string>([
-  "String", "Int", "Float", "Boolean", "ID",
-  "Long", "DateTime", "LocalDate", "Decimal", "UUID", "URL", "Byte", "JSON", "Short",
-]);
 
 // ── 类型解包辅助 ──
 
@@ -227,42 +223,42 @@ function withFieldMeta(field: FieldParseResult, isScalar: boolean): ParsedField 
   };
 }
 
-function parseObjectType(def: ObjectTypeDefinitionNode): ParsedType {
+function parseObjectType(def: ObjectTypeDefinitionNode, scalarNames: ReadonlySet<string>): ParsedType {
   const impl = parseInterfaceNames(def);
   return {
     name: def.name.value,
     kind: "object",
     fields: (def.fields ?? []).map((f) => {
       const meta = parseField(f);
-      return withFieldMeta(meta, SCALAR_SET.has(meta.gqlType));
+      return withFieldMeta(meta, scalarNames.has(meta.gqlType));
     }),
     ...(impl.length > 0 ? { implements: impl } : {}),
     description: getDescription(def),
   };
 }
 
-function parseInputType(def: InputObjectTypeDefinitionNode): ParsedType {
+function parseInputType(def: InputObjectTypeDefinitionNode, scalarNames: ReadonlySet<string>): ParsedType {
   const oneOf = parseDirectiveNames(def).includes("oneOf");
   return {
     name: def.name.value,
     kind: "input",
     fields: (def.fields ?? []).map((f) => {
       const meta = parseFieldFromInputValue(f);
-      return withFieldMeta(meta, SCALAR_SET.has(meta.gqlType));
+      return withFieldMeta(meta, scalarNames.has(meta.gqlType));
     }),
     ...(oneOf ? { oneOf: true } : {}),
     description: getDescription(def),
   };
 }
 
-function parseInterfaceType(def: InterfaceTypeDefinitionNode): ParsedType {
+function parseInterfaceType(def: InterfaceTypeDefinitionNode, scalarNames: ReadonlySet<string>): ParsedType {
   const impl = parseInterfaceNames(def);
   return {
     name: def.name.value,
     kind: "interface",
     fields: (def.fields ?? []).map((f) => {
       const meta = parseField(f);
-      return withFieldMeta(meta, SCALAR_SET.has(meta.gqlType));
+      return withFieldMeta(meta, scalarNames.has(meta.gqlType));
     }),
     ...(impl.length > 0 ? { implements: impl } : {}),
     description: getDescription(def),
@@ -302,7 +298,17 @@ export async function parseGraphQLSchema(schemaText: string): Promise<ParsedSche
   const operations: ParsedOperation[] = [];
   const types: ParsedType[] = [];
   const unions: string[] = [];
+  const declaredScalars: string[] = [];
   const ROOT_TYPES = new Set(["Query", "Mutation", "Subscription"]);
+
+  // v4.10.184: 先收集 ScalarTypeDefinition（声明标量参与 isScalar 判定与 extract 完整性校验）
+  for (const def of doc.definitions) {
+    if (def.kind === "ScalarTypeDefinition") {
+      const name = (def as ScalarTypeDefinitionNode).name.value;
+      if (!declaredScalars.includes(name)) declaredScalars.push(name);
+    }
+  }
+  const effectiveScalarNames = new Set<string>([...KNOWN_SCALAR_NAMES, ...declaredScalars]);
 
   for (const def of doc.definitions) {
     switch (def.kind) {
@@ -328,16 +334,16 @@ export async function parseGraphQLSchema(schemaText: string): Promise<ParsedSche
             });
           }
         } else {
-          types.push(parseObjectType(objDef));
+          types.push(parseObjectType(objDef, effectiveScalarNames));
         }
         break;
       }
       case "InputObjectTypeDefinition": {
-        types.push(parseInputType(def as InputObjectTypeDefinitionNode));
+        types.push(parseInputType(def as InputObjectTypeDefinitionNode, effectiveScalarNames));
         break;
       }
       case "InterfaceTypeDefinition": {
-        types.push(parseInterfaceType(def as InterfaceTypeDefinitionNode));
+        types.push(parseInterfaceType(def as InterfaceTypeDefinitionNode, effectiveScalarNames));
         break;
       }
       case "EnumTypeDefinition": {
@@ -348,7 +354,11 @@ export async function parseGraphQLSchema(schemaText: string): Promise<ParsedSche
         unions.push((def as UnionTypeDefinitionNode).name.value);
         break;
       }
-      // ScalarTypeDefinition / DirectiveDefinition 等暂不处理
+      case "ScalarTypeDefinition": {
+        // 已在首遍收集进 declaredScalars
+        break;
+      }
+      // DirectiveDefinition 等暂不处理
     }
   }
 
@@ -356,6 +366,7 @@ export async function parseGraphQLSchema(schemaText: string): Promise<ParsedSche
     operations,
     types,
     ...(unions.length > 0 ? { unions } : {}),
+    ...(declaredScalars.length > 0 ? { scalars: declaredScalars } : {}),
     source: schemaText,
   };
 }

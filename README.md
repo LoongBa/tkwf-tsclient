@@ -5,6 +5,8 @@ TypeScript Domain 客户端 SDK，为 [TKWF](https://github.com/LoongBa/TKW.Fram
 
 > **Related repositories**: Dart/Flutter client [`LoongBa/tkwf-dart-client`](https://github.com/LoongBa/tkwf-dart-client) · ArkTS/HarmonyOS client [`LoongBa/tkwf-arkts-client`](https://github.com/LoongBa/tkwf-arkts-client) · Shared contract IR (`contract.ir.json`) is extracted by this package's `tkwf-contract` CLI; TS emitter, Dart emitter (in the Dart repo) and ArkTS emitter (`emit-arkts`) all render that same IR.
 >
+> **v4.10.184**: `@tkwf/tsclient` **1.8.0** — scalar registry single-source + completeness fail-loud: `UnsignedByte` → TS `number` / wire `number` (same family as `Byte`/`Short`); `schema-parser` parses `ScalarTypeDefinition`; `extract` fails loud when a schema-declared scalar is neither in the default registry nor explicitly mapped via `config.scalars` (and on references to undefined types/scalars); `emit-ts` fails loud on unresolved IR type/scalar references instead of emitting undefined TS identifiers; `Any`/`Url` fields now report `isScalar:true` (expected diff: IR `isScalar` + `GraphQL_Api.md` rendering); **VEntity auto grouping**: `queryableEntities[].resolverField` and `<Entity>_aggregate` are grouped under the entity name automatically (`groupOverrides` remains an optional explicit override); **public `./cli` subpath** exports `runCli` (programmatic invocation; bin `tkwf-contract` also available) — do NOT deep-import `dist/...` internal files. **Breaking**: IR `scalarWires` gains `UnsignedByte` (IR that contains `scalarWires` but lacks the `UnsignedByte` key fails loud at emit — re-extract with 1.8.0 and regenerate generated files; pre-v4.10.180 IR without `scalarWires` still falls back to the default table; removing `groupOverrides` changes `contractHash` only, business fields unchanged).
+>
 > **v4.10.174**: `@tkwf/tsclient` **1.5.0** — REST metadata consumption from contract IR: generated `restOperations` (`TkwfRestOperationMeta`) drives `RestTransport` (method/route placeholders/module prefix/bindings); new `restOperations` + `restModulePrefixes` options on `RestTransport`/`DomainHostClient`; **breaking**: missing REST metadata now fails loud `INVALID_ARGUMENT` (no implicit `{pathPrefix}/{field}` fallback), `explicitBodyQueries`/`restExplicitBodyQueries` removed (GET/HEAD + non-empty body fails loud; fetch rejects GET bodies), `IsBodyWrapper=true` and multi-Body fail loud; explicit `urlMap` escape hatch still kept (meta path override still uses meta method/bindings/Query; legacy no-meta escape keeps old behavior). Dart manifest gains `restOperations`, ArkTS manifest gains structured `restOperations`; Dart/ArkTS runtimes stay fail-loud.
 >
 > **v4.10.173**: `@tkwf/tsclient` **1.4.0** — unified per-call `TkwfCallOptions` (`signal` / `timeoutMs` / `tenantId` 三态 / `idempotencyKey` + TS `selection`/`variableTypes` 超集)。`ServiceProxy` 第二参数与生成服务接口 `options?: TkwfCallOptions`；`QueryBuilder` 终态方法（`toListAsync`/`toPageAsync`/`countAsync`/`toAggregateAsync`）增 `options?`；**破坏性**：`Transport.executeRawGraphQL` 位置 `signal` 已删除，签名改为 `(query, sessionKey?, bearerToken?, options?)`（`@tkwf/tsclient-mock` 同步 1.5.0）；`RpcQueryKey` 在调用级 `tenantId` 覆盖时追加租户段；`cross-sdk-vectors.json` `fixtureVersion: 3`。
@@ -27,6 +29,18 @@ TypeScript Domain 客户端 SDK，为 [TKWF](https://github.com/LoongBa/TKW.Fram
   }
 }
 ```
+
+### 公开入口（v4.10.184）
+
+| 入口 | 用途 |
+|---|---|
+| `@tkwf/tsclient` | 运行时 SDK（`Tkwf`、Transport、QueryBuilder 等） |
+| `@tkwf/tsclient/codegen` | 共享 IR 抽取/发射 API（`extractContractIR`、`renderTsClient`、`renderGraphQLApiDoc`、`renderArktsContract` 等） |
+| `@tkwf/tsclient/cli` | 契约 CLI 程序化入口（`runCli([...])`） |
+| `tkwf-contract`（bin） | 契约 CLI 命令行入口（`npx tkwf-contract extract/emit/...`） |
+| `@tkwf/tsclient/decimal-pattern` | Decimal 字面量正则单源（mock zod 共用） |
+
+> 消费方脚本请只通过以上公开入口调用；**禁止**解析 `node_modules/@tkwf/tsclient/dist/...` 内部路径（不属 `exports` 公开面，随版本可变动）。
 
 ## 快速开始
 

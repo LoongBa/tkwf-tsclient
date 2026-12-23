@@ -188,3 +188,33 @@ describe("listElemNonNull (S1 审核 MAJOR-2)", () => {
     expect(b.returnListElemNonNull).toBe(false);
   });
 });
+
+describe("v4.10.184 scalar declarations", () => {
+  it("collects declared scalars (order-preserving) and marks known/declared scalar fields isScalar=true", async () => {
+    const schema = `
+      scalar UnsignedByte
+      scalar Any
+      scalar Url
+      scalar Mystery
+      type Query { holder: Holder }
+      type Holder {
+        file: [UnsignedByte!]
+        payload: Any
+        link: Url
+        secret: Mystery
+      }
+    `;
+    const parsed = await parseGraphQLSchema(schema);
+    expect(parsed.scalars).toEqual(["UnsignedByte", "Any", "Url", "Mystery"]);
+    const fields = parsed.types.find((t) => t.name === "Holder")!.fields;
+    expect(fields.find((f) => f.name === "file")?.isScalar).toBe(true);
+    expect(fields.find((f) => f.name === "payload")?.isScalar).toBe(true);
+    expect(fields.find((f) => f.name === "link")?.isScalar).toBe(true);
+    expect(fields.find((f) => f.name === "secret")?.isScalar).toBe(true);
+  });
+
+  it("omits scalars when the schema declares none", async () => {
+    const parsed = await parseGraphQLSchema("type Query { ping: Boolean! }");
+    expect(parsed.scalars).toBeUndefined();
+  });
+});

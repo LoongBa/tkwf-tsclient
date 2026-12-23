@@ -6,6 +6,7 @@ import type { Transport, TkwfCallOptions } from "./transport";
 import { PagedResponse, AggregateResponse, AggregateFieldsBuilder, GroupBuilder, GraphQLRawLiteral, ENUM_META_TYPE } from "./query-builder-types";
 import type { PredicateNode, SortNode, StringFieldOperators, NumberFieldOperators, DecimalFieldOperators, DateFieldOperators, BooleanFieldOperators, EnumFieldOperators } from "./query-builder-types";
 import { GRAPHQL_DECIMAL_LITERAL_PATTERN } from "./decimal-pattern";
+import { DEFAULT_SCALAR_WIRES } from "./codegen/scalar-registry";
 
 export { ENUM_META_TYPE };
 export { GRAPHQL_DECIMAL_LITERAL_PATTERN } from "./decimal-pattern";
@@ -89,16 +90,17 @@ export function createOperators<TFields>(field: string, gqlType: string, proxy: 
   if (gqlType === ENUM_META_TYPE) {
     return createEnumOps(field, proxy);
   }
-  switch (gqlType) {
-    case "String": case "ID": case "Url": case "UUID":
-      return createStringOps(field, proxy);
-    case "Int": case "Float": case "Long": case "Byte": case "Short":
+  // v4.10.184: 由单源标量注册表的 wire 派生分派（与 extract 的 operatorFamily 同源；不再手写标量名单）。
+  switch (DEFAULT_SCALAR_WIRES[gqlType]) {
+    case "number":
+    case "bigint":
       return createNumberOps(field, proxy);
-    case "Decimal":
+    case "decimal":
       return createDecimalOps(field, proxy);
-    case "DateTime": case "LocalDate":
+    case "date-time":
+    case "date":
       return createDateOps(field, proxy);
-    case "Boolean":
+    case "boolean":
       return createBooleanOps(field, proxy);
     default:
       return createStringOps(field, proxy);

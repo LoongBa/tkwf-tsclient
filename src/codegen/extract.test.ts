@@ -88,7 +88,7 @@ describe("S1 shared contract extractor (ADR150)", () => {
     expect(ir.scalarWires?.Decimal).toBe("decimal");
     expect(ir.scalarWires?.Long).toBe("bigint");
     expect(Object.keys(ir.scalarWires ?? {})).toEqual([
-      "String", "ID", "UUID", "Url", "URL", "Int", "Float", "Byte", "Short",
+      "String", "ID", "UUID", "Url", "URL", "Int", "Float", "Byte", "Short", "UnsignedByte",
       "Long", "Decimal", "DateTime", "LocalDate", "Boolean", "Any", "JSON",
     ]);
 

@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "groupOverrides": {
+    "ping": "System"
+  },
+  "doc": {
+    "domainName": "EduPlatform (cropped real schema)"
+  }
+}

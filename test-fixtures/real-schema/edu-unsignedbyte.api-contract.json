@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 2,
+  "sourceHash": "sha256:real-schema-crop",
+  "domain": "edu",
+  "controllers": [
+    {
+      "name": "QuestionImportController",
+      "methods": [
+        {
+          "name": "ImportQuestionsAsync",
+          "graphqlField": "importQuestions",
+          "isExposed": true,
+          "exposeGraphQL": true,
+          "apiType": "Mutation",
+          "restMethod": "",
+          "restRoute": "",
+          "moduleKey": "",
+          "moduleDefaultPrefix": "",
+          "parameterBindings": []
+        }
+      ]
+    }
+  ]
+}
