@@ -7,8 +7,10 @@ import { fileURLToPath } from "node:url";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 import { DomainClientError, toErrorCode } from "./domain-client-error";
-import { GraphQLTransport, type Transport } from "./transport";
+import { GraphQLTransport, type Transport, type TkwfCallOptions } from "./transport";
 import { BaseHttpTransport } from "./base-http-transport";
+import { DomainClientUser } from "./domain-client-user";
+import { AuthCrypto, type AuthCryptoApi } from "./crypto";
 import { parseRpcEventEnvelope, TkwfEventBus, type RpcEventData } from "./event";
 import {
   QueryBuilderBase,
@@ -66,8 +68,8 @@ const vectors = JSON.parse(readFileSync(fixturePath, "utf8")) as Record<string, 
 // ── Fixture version ──────────────────────────────────────────────────────
 
 describe("cross-sdk fixture: version", () => {
-  it("fixtureVersion is 5", () => {
-    expect(vectors.fixtureVersion).toBe(5);
+  it("fixtureVersion is 6", () => {
+    expect(vectors.fixtureVersion).toBe(6);
   });
 });
 
@@ -570,6 +572,145 @@ describe("cross-sdk fixture: callOptions", () => {
       } finally {
         if (abortTimer !== undefined) clearTimeout(abortTimer);
       }
+    });
+  }
+});
+
+// ── v4.10.185 (B-30/C-33) host convenience methods CallOptions vectors ─────
+
+function tsHeadersRecord(init?: RequestInit): Record<string, string> {
+  const raw = init?.headers ?? {};
+  if (Array.isArray(raw)) {
+    const out: Record<string, string> = {};
+    for (const [k, v] of raw) out[k] = v;
+    return out;
+  }
+  if (raw instanceof Headers) {
+    const out: Record<string, string> = {};
+    raw.forEach((v, k) => { out[k] = v; });
+    return out;
+  }
+  return { ...(raw as Record<string, string>) };
+}
+
+describe("cross-sdk fixture: hostCallOptions", () => {
+  const hostCallOptions = vectors.hostCallOptions as Record<string, any>;
+  const cases = (hostCallOptions?.cases ?? []) as Array<Record<string, any>>;
+  it("hostCallOptions fixture has all 9 cases", () => {
+    expect(cases.length).toBe(9);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  for (const vector of cases) {
+    it(vector.name as string, async () => {
+      let seenTenant: string | null = null;
+      let requests = 0;
+      let secureStep = 0;
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+        requests += 1;
+        const headers = tsHeadersRecord(init);
+        const tenantKey = Object.keys(headers).find((k) => k.toLowerCase() === "x-tenant-id");
+        if (tenantKey !== undefined) seenTenant = headers[tenantKey];
+        if (init?.signal?.aborted) {
+          return Promise.reject(init.signal.reason ?? tsAbortError());
+        }
+        if (vector.transport === "hang") {
+          return tsHangingFetch(input, init);
+        }
+        if (vector.transport === "secure") {
+          secureStep += 1;
+          const body = secureStep === 1
+            ? {
+              data: {
+                requestChallenge: {
+                  challengeToken: "Y3Q=", salt: "00112233445566778899aabbccddeeff", iterations: 1000,
+                },
+              },
+            }
+            : { data: { loginByContext: { success: true, sessionKey: "sk", userName: "fixture" } } };
+          return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+        }
+        if (vector.transport === "register") {
+          return Promise.resolve(new Response(JSON.stringify({
+            data: { registerSecure: { success: true } },
+          }), { status: 200 }));
+        }
+        return Promise.resolve(new Response(JSON.stringify({
+          data: { loginByPassword: { success: true, sessionKey: "sk", userName: "fixture" } },
+        }), { status: 200 }));
+      });
+
+      const transport = new GraphQLTransport({
+        url: "http://localhost/graphql",
+        ...(vector.hostTenantId !== null ? { tenantId: vector.hostTenantId as string } : {}),
+        retry: {
+          maxAttempts: 1, baseDelaySeconds: 0, maxDelaySeconds: 0, jitter: false, retryOn: [],
+        },
+      });
+      const user = new DomainClientUser({
+        transport,
+        storageKey: "fixture-host-call-options",
+        useSecureLogin: vector.entry === "loginAsSecure",
+      });
+      const callOptions: TkwfCallOptions = {};
+      if (vector.timeoutMs !== null) callOptions.timeoutMs = vector.timeoutMs as number;
+      if (vector.preCancelled === true) {
+        const ac = new AbortController();
+        ac.abort();
+        callOptions.signal = ac.signal;
+      }
+      if (vector.tenantMode === "specific") callOptions.tenantId = vector.tenantValue as string;
+      else if (vector.tenantMode === "suppress") callOptions.tenantId = null;
+
+      const phases: string[] = [];
+      let outcome = "success";
+      let errorCode: string | null = null;
+      try {
+        if (vector.entry === "secureLogin" || vector.entry === "registerSecure") {
+          const delayMs = (vector.cryptoDelayMs ?? 0) as number;
+          const fakeCrypto: AuthCryptoApi = {
+            ...AuthCrypto,
+            pbkdf2: async () => {
+              if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+              return new Uint8Array(32);
+            },
+            hmac: async () => "deadbeef",
+          };
+          if (vector.entry === "registerSecure") {
+            await user.registerSecure("fixture", "secret", {
+              crypto: fakeCrypto,
+              iterations: 1000,
+            }, callOptions);
+          } else {
+            await user.loginSecure("fixture", "secret", {
+              crypto: fakeCrypto,
+              iterations: 1000,
+              onProgress: (phase) => phases.push(phase),
+            }, callOptions);
+          }
+        } else {
+          await user.loginAs("fixture", "secret", callOptions);
+        }
+      } catch (err) {
+        outcome = "error";
+        expect(err).toBeInstanceOf(DomainClientError);
+        errorCode = (err as DomainClientError).code;
+      }
+
+      const expected = vector.expected as Record<string, any>;
+      expect(outcome).toBe(expected.outcome);
+      expect(errorCode).toBe(expected.code);
+      expect(seenTenant).toBe(expected.observedTenantId);
+      if (expected.requests !== null) {
+        expect(requests).toBe(expected.requests);
+      }
+      if (expected.progressPhases !== null) {
+        expect(phases).toEqual(expected.progressPhases);
+      }
+      expect(fetchSpy).toHaveBeenCalledTimes(requests);
     });
   }
 });

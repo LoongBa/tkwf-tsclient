@@ -1,5 +1,5 @@
 {
-  "fixtureVersion": 5,
+  "fixtureVersion": 6,
   "description": "Language-neutral TKWF client SDK cross-language vectors shared byte-identically by TypeScript, Dart and ArkTS SDKs.",
   "errorMappings": [
     {
@@ -1123,6 +1123,176 @@
         "cancelAfterMs": 5,
         "expectedCode": "CANCELLED",
         "expectedCalls": 1
+      }
+    ]
+  },
+  "hostCallOptions": {
+    "cases": [
+      {
+        "name": "plain login forwards timeoutMs and maps timeout to TIMEOUT",
+        "entry": "plainLogin",
+        "transport": "hang",
+        "timeoutMs": 20,
+        "preCancelled": false,
+        "tenantMode": null,
+        "tenantValue": null,
+        "hostTenantId": null,
+        "cryptoDelayMs": null,
+        "expected": {
+          "outcome": "error",
+          "code": "TIMEOUT",
+          "requests": 1,
+          "observedTenantId": null,
+          "progressPhases": null
+        }
+      },
+      {
+        "name": "plain login pre-cancelled reports CANCELLED",
+        "entry": "plainLogin",
+        "transport": "ok",
+        "timeoutMs": 500,
+        "preCancelled": true,
+        "tenantMode": null,
+        "tenantValue": null,
+        "hostTenantId": null,
+        "cryptoDelayMs": null,
+        "expected": {
+          "outcome": "error",
+          "code": "CANCELLED",
+          "requests": 0,
+          "observedTenantId": null,
+          "progressPhases": null
+        }
+      },
+      {
+        "name": "plain login tenantId specific overrides host tenant and trims",
+        "entry": "plainLogin",
+        "transport": "ok",
+        "timeoutMs": null,
+        "preCancelled": false,
+        "tenantMode": "specific",
+        "tenantValue": "  call-tenant  ",
+        "hostTenantId": "host-tenant",
+        "cryptoDelayMs": null,
+        "expected": {
+          "outcome": "success",
+          "code": null,
+          "requests": 1,
+          "observedTenantId": "call-tenant",
+          "progressPhases": null
+        }
+      },
+      {
+        "name": "plain login tenantId null suppresses host tenant",
+        "entry": "plainLogin",
+        "transport": "ok",
+        "timeoutMs": null,
+        "preCancelled": false,
+        "tenantMode": "suppress",
+        "tenantValue": null,
+        "hostTenantId": "host-tenant",
+        "cryptoDelayMs": null,
+        "expected": {
+          "outcome": "success",
+          "code": null,
+          "requests": 1,
+          "observedTenantId": null,
+          "progressPhases": null
+        }
+      },
+      {
+        "name": "plain login tenantId inherit uses host tenant",
+        "entry": "plainLogin",
+        "transport": "ok",
+        "timeoutMs": null,
+        "preCancelled": false,
+        "tenantMode": "inherit",
+        "tenantValue": null,
+        "hostTenantId": "host-tenant",
+        "cryptoDelayMs": null,
+        "expected": {
+          "outcome": "success",
+          "code": null,
+          "requests": 1,
+          "observedTenantId": "host-tenant",
+          "progressPhases": null
+        }
+      },
+      {
+        "name": "secure login compound deadline expires after slow PBKDF2 before submit",
+        "entry": "secureLogin",
+        "transport": "secure",
+        "timeoutMs": 400,
+        "preCancelled": false,
+        "tenantMode": null,
+        "tenantValue": null,
+        "hostTenantId": null,
+        "cryptoDelayMs": 900,
+        "expected": {
+          "outcome": "error",
+          "code": "TIMEOUT",
+          "requests": 1,
+          "observedTenantId": null,
+          "progressPhases": null
+        }
+      },
+      {
+        "name": "secure login login-specific options and callOptions do not cross-talk",
+        "entry": "secureLogin",
+        "transport": "secure",
+        "timeoutMs": 2000,
+        "preCancelled": false,
+        "tenantMode": "specific",
+        "tenantValue": "  call-tenant  ",
+        "hostTenantId": "host-tenant",
+        "cryptoDelayMs": 0,
+        "expected": {
+          "outcome": "success",
+          "code": null,
+          "requests": 2,
+          "observedTenantId": "call-tenant",
+          "progressPhases": [
+            "hashing",
+            "signing",
+            "submitting"
+          ]
+        }
+      },
+      {
+        "name": "secure loginAs forwards callOptions through default secure path",
+        "entry": "loginAsSecure",
+        "transport": "secure",
+        "timeoutMs": 2000,
+        "preCancelled": false,
+        "tenantMode": "specific",
+        "tenantValue": "  call-tenant  ",
+        "hostTenantId": "host-tenant",
+        "cryptoDelayMs": 0,
+        "expected": {
+          "outcome": "success",
+          "code": null,
+          "requests": 2,
+          "observedTenantId": "call-tenant",
+          "progressPhases": null
+        }
+      },
+      {
+        "name": "registerSecure deadline expires after slow PBKDF2 before submit",
+        "entry": "registerSecure",
+        "transport": "register",
+        "timeoutMs": 400,
+        "preCancelled": false,
+        "tenantMode": null,
+        "tenantValue": null,
+        "hostTenantId": null,
+        "cryptoDelayMs": 900,
+        "expected": {
+          "outcome": "error",
+          "code": "TIMEOUT",
+          "requests": 0,
+          "observedTenantId": null,
+          "progressPhases": null
+        }
       }
     ]
   }

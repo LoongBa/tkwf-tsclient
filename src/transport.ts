@@ -45,6 +45,39 @@ export interface TkwfCallOptions {
   variableTypes?: Record<string, string>;
 }
 
+/**
+ * v4.10.185 (B-30/C-33): projects the four logical CallOptions fields onto a
+ * transport operation / RequestContext, omitting undefined keys.
+ */
+export function logicalCallOptions(callOptions?: TkwfCallOptions): {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  tenantId?: number | string | null;
+  idempotencyKey?: string;
+} {
+  if (!callOptions) return {};
+  return {
+    ...(callOptions.signal !== undefined ? { signal: callOptions.signal } : {}),
+    ...(callOptions.timeoutMs !== undefined ? { timeoutMs: callOptions.timeoutMs } : {}),
+    ...(callOptions.tenantId !== undefined ? { tenantId: callOptions.tenantId } : {}),
+    ...(callOptions.idempotencyKey !== undefined ? { idempotencyKey: callOptions.idempotencyKey } : {}),
+  };
+}
+
+/** v4.10.185 (C-33): fail-loud timeout validation before pre-cancel / I/O (ADR158). */
+export function validateCallOptionsTimeout(callOptions?: TkwfCallOptions): void {
+  const timeoutMs = callOptions?.timeoutMs;
+  if (
+    timeoutMs !== undefined &&
+    !(typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0)
+  ) {
+    throw new DomainClientError(
+      "timeoutMs must be a positive finite number.",
+      "INVALID_ARGUMENT",
+    );
+  }
+}
+
 export interface ResponseContext<T = unknown> {
   data: T;
   durationMs: number;
@@ -125,14 +158,14 @@ export interface Transport {
   loginByExternal?(input: {
     channelType: string;
     parameters: Record<string, string>;
-    signal?: AbortSignal;
+    callOptions?: TkwfCallOptions;
   }): Promise<ExternalLoginResult>;
 
   /** V1.0.12: 外部 IdP 会话续期——`POST {base}{urlMap["refreshToken"] ?? "/api/auth/refresh"}`，
    *  body `{ refreshToken }`（camelCase 显式契约）。仅 RestTransport 实现。 */
   refreshToken?(input: {
     refreshToken: string;
-    signal?: AbortSignal;
+    callOptions?: TkwfCallOptions;
   }): Promise<ExternalLoginResult>;
 
   // ── V1.1.0: 票据族三端点（P3 能力即注册，null 即不支持——仅 RestTransport 实现）──
@@ -144,7 +177,7 @@ export interface Transport {
   loginByTicket?(input: {
     ticket: string;
     channelId?: string;
-    signal?: AbortSignal;
+    callOptions?: TkwfCallOptions;
   }): Promise<ExternalLoginResult>;
 
   /**
@@ -153,7 +186,7 @@ export interface Transport {
    */
   redeemTicket?(input: {
     ticket: string;
-    signal?: AbortSignal;
+    callOptions?: TkwfCallOptions;
   }): Promise<RedeemedTicketPayload>;
 
   /**
@@ -166,7 +199,7 @@ export interface Transport {
     codeVerifier: string;
     appId: string;
     state?: string;
-    signal?: AbortSignal;
+    callOptions?: TkwfCallOptions;
   }): Promise<ExternalLoginResult>;
 }
 

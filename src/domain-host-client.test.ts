@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { DomainHostClient } from "./domain-host-client";
 import type { Transport } from "./transport";
+import { AuthCrypto } from "./crypto";
 
 function mockFetch(data: unknown, status = 200) {
   return vi.mocked(fetch).mockResolvedValueOnce({
@@ -339,5 +340,59 @@ describe("DomainHostClient V1.0.12 externalLoginTransport（外部 IdP 登录通
     );
     expect(fetchSpy.mock.calls[0][1]?.method).toBe("GET");
     vi.restoreAllMocks();
+  });
+});
+
+describe("v4.10.185 C-33: DomainHostClient convenience methods accept TkwfCallOptions", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("loginAs forwards all logical call options fields", async () => {
+    const execute = vi.fn().mockResolvedValue({
+      loginByPassword: { success: true, sessionKey: "sk" },
+    });
+    const transport: Transport = { execute, executeRawGraphQL: vi.fn() };
+    const host = DomainHostClient.init("test", { transport, useSecureLogin: false });
+    const ac = new AbortController();
+
+    await host.loginAs("admin", "secret", {
+      signal: ac.signal,
+      timeoutMs: 1234,
+      tenantId: "tenant-1",
+      idempotencyKey: "login-key",
+    });
+
+    expect(execute).toHaveBeenCalledWith(expect.objectContaining({
+      field: "loginByPassword",
+      signal: ac.signal,
+      timeoutMs: 1234,
+      tenantId: "tenant-1",
+      idempotencyKey: "login-key",
+    }));
+  });
+
+  it("registerSecure forwards call options and keeps login-specific options separate", async () => {
+    vi.spyOn(AuthCrypto, "pbkdf2").mockResolvedValue(new Uint8Array(32));
+    const execute = vi.fn().mockResolvedValue({
+      registerSecure: { success: true },
+    });
+    const transport: Transport = { execute, executeRawGraphQL: vi.fn() };
+    const host = DomainHostClient.init("test", { transport });
+
+    await host.registerSecure("admin", "secret", {
+      timeoutMs: 4321,
+      tenantId: null,
+      idempotencyKey: "reg-key",
+    });
+
+    expect(execute).toHaveBeenCalledWith(expect.objectContaining({
+      field: "registerSecure",
+      tenantId: null,
+      idempotencyKey: "reg-key",
+    }));
+    const sent = execute.mock.calls[0][0] as { timeoutMs?: number };
+    expect(sent.timeoutMs).toBeGreaterThan(0);
+    expect(sent.timeoutMs).toBeLessThanOrEqual(4321);
   });
 });

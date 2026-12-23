@@ -1,6 +1,7 @@
 import { DomainClientError, toErrorCode } from "./domain-client-error";
 import { BaseHttpTransport } from "./base-http-transport";
-import type { RequestContext, TransportOptions, ResponseContext, ExternalLoginResult, RedeemedTicketPayload } from "./transport";
+import { logicalCallOptions } from "./transport";
+import type { RequestContext, TransportOptions, ResponseContext, ExternalLoginResult, RedeemedTicketPayload, TkwfCallOptions } from "./transport";
 import { parseRpcEventEnvelope, base64UrlDecode, type RpcEventData } from "./event";
 import { QueryString } from "./query-string";
 
@@ -69,7 +70,9 @@ export interface RestTransportOptions extends TransportOptions {
    * URL path prefix prepended to the operation path (default: `"/api"`).
    *
    * Full URL for meta-driven operations:
-   * `{url}/{pathPrefix}/{modulePrefix}/{route}` (empty segments omitted).
+   * `{url}/{pathPrefix}/{modulePrefix}/{effectiveSubDomain?}/{route}` (empty segments omitted).
+   * `effectiveSubDomain` is present only when `meta.subDomain` is non-empty; a non-empty
+   * `meta.subDomainRoutePrefix` overrides it (leading slashes trimmed, never concatenated).
    * Explicit `urlMap[field]` overrides this prefix (full path below host root).
    */
   pathPrefix?: string;
@@ -104,7 +107,8 @@ export interface RestTransportOptions extends TransportOptions {
  * - HTTP 方法/路由/Route 占位符/Query 追加/Body 单 DTO/模块前缀均来自 `TkwfRestOperationMeta`；
  *   `restOperations[field]` 缺失且无显式 `urlMap[field]`（且非内置 `auth/sms/*`）→ `INVALID_ARGUMENT`；
  * - `restModulePrefixes[moduleKey]`（含 `""` 清除）优先于 `moduleDefaultPrefix`；
- *   `subDomain/subDomainRoutePrefix` 仅随元数据输出、运行期不消费（C-34）；
+ *   `subDomain/subDomainRoutePrefix` 按服务端嵌套组语义消费（v4.10.185 / C-34）：
+ *   仅 `subDomain` 非空才产生段，`subDomainRoutePrefix`（非空时）覆盖 `subDomain`（非交替回退）；
  * - `selection` 忽略（REST 不做字段投影）；`IsBodyWrapper=true`/多 Body/`GET·HEAD` 非空 Body fail-loud。
  * - 显式 `urlMap[field]` 覆盖路径（宿主根路径，仍用 meta method/bindings/Query 与占位符替换）；
  *   无 meta 的 `urlMap[field]` 为 legacy 逃逸口（query→GET query / mutation→POST JSON body）。
@@ -124,7 +128,7 @@ export interface RestTransportOptions extends TransportOptions {
  *   field: "listStores",
  *   type: "query",
  * });
- * // → GET {url}/{pathPrefix}/{modulePrefix}/{meta.route}（按生成元数据执行）
+ * // → GET {url}/{pathPrefix}/{modulePrefix}/{effectiveSubDomain?}/{meta.route}（按生成元数据执行）
  * ```
  */
 function hasOwn(obj: object | null | undefined, key: string): boolean {
@@ -365,6 +369,12 @@ export class RestTransport extends BaseHttpTransport {
       if (typeof meta.moduleDefaultPrefix !== "string") {
         throw restArgError(field, "rest metadata moduleDefaultPrefix must be a string.");
       }
+      if (meta.subDomain !== undefined && typeof meta.subDomain !== "string") {
+        throw restArgError(field, "rest metadata subDomain must be a string when present.");
+      }
+      if (meta.subDomainRoutePrefix !== undefined && typeof meta.subDomainRoutePrefix !== "string") {
+        throw restArgError(field, "rest metadata subDomainRoutePrefix must be a string when present.");
+      }
       if (!Array.isArray(meta.bindings)) {
         throw restArgError(field, "rest metadata bindings must be an array.");
       }
@@ -433,9 +443,15 @@ export class RestTransport extends BaseHttpTransport {
           prefix = meta.moduleDefaultPrefix;
         }
         const substitutedRoute = substituteRestRoute(meta.route, routeValues, field);
+        // v4.10.185 (B-30/C-34): 对齐服务端 hasSubDomain 守卫——仅 subDomain 非空才产生段；
+        // subDomainRoutePrefix（非空时）覆盖 subDomain（非交替回退）；仅 TrimStart('/') 对齐服务端 MapGroup。
+        const effectiveSubDomain = meta.subDomain
+          ? (meta.subDomainRoutePrefix ? meta.subDomainRoutePrefix.replace(/^\/+/, "") : meta.subDomain)
+          : "";
         const segments = [
           trimRouteSlashes(this.pathPrefix),
           trimRouteSlashes(prefix),
+          trimRouteSlashes(effectiveSubDomain),
           substitutedRoute.replace(/^\/+/, ""),
         ].filter((segment) => segment.length > 0);
         path = segments.length > 0 ? "/" + segments.join("/") : "/";
@@ -543,7 +559,7 @@ export class RestTransport extends BaseHttpTransport {
   async loginByExternal(input: {
     channelType: string;
     parameters: Record<string, string>;
-    signal?: AbortSignal;
+    callOptions?: TkwfCallOptions;
   }): Promise<ExternalLoginResult> {
     if (!input.channelType || !input.channelType.trim()) {
       // 守卫硬失败（前置校验，不送服务端）
@@ -569,8 +585,8 @@ export class RestTransport extends BaseHttpTransport {
       field: "loginByExternal",
       type: "mutation",
       variables: input.parameters,
-      signal: input.signal,
       timestamp,
+      ...logicalCallOptions(input.callOptions),
     };
 
     return this.executeHttp<ExternalLoginResult>(
@@ -590,7 +606,7 @@ export class RestTransport extends BaseHttpTransport {
    */
   async refreshToken(input: {
     refreshToken: string;
-    signal?: AbortSignal;
+    callOptions?: TkwfCallOptions;
   }): Promise<ExternalLoginResult> {
     if (!input.refreshToken) {
       throw new DomainClientError(
@@ -608,8 +624,8 @@ export class RestTransport extends BaseHttpTransport {
       field: "refreshToken",
       type: "mutation",
       variables: { refreshToken: input.refreshToken },
-      signal: input.signal,
       timestamp,
+      ...logicalCallOptions(input.callOptions),
     };
 
     try {
@@ -655,7 +671,7 @@ export class RestTransport extends BaseHttpTransport {
   async loginByTicket(input: {
     ticket: string;
     channelId?: string;
-    signal?: AbortSignal;
+    callOptions?: TkwfCallOptions;
   }): Promise<ExternalLoginResult> {
     if (!input.ticket || !input.ticket.trim()) {
       throw new DomainClientError(
@@ -675,8 +691,8 @@ export class RestTransport extends BaseHttpTransport {
       field: "loginByTicket",
       type: "mutation",
       variables: body,
-      signal: input.signal,
       timestamp,
+      ...logicalCallOptions(input.callOptions),
     };
 
     return this.executeHttp<ExternalLoginResult>(
@@ -695,7 +711,7 @@ export class RestTransport extends BaseHttpTransport {
    */
   async redeemTicket(input: {
     ticket: string;
-    signal?: AbortSignal;
+    callOptions?: TkwfCallOptions;
   }): Promise<RedeemedTicketPayload> {
     if (!input.ticket || !input.ticket.trim()) {
       throw new DomainClientError(
@@ -714,8 +730,8 @@ export class RestTransport extends BaseHttpTransport {
       field: "redeemTicket",
       type: "mutation",
       variables: body,
-      signal: input.signal,
       timestamp,
+      ...logicalCallOptions(input.callOptions),
     };
 
     return this.executeHttp<RedeemedTicketPayload>(
@@ -737,7 +753,7 @@ export class RestTransport extends BaseHttpTransport {
     codeVerifier: string;
     appId: string;
     state?: string;
-    signal?: AbortSignal;
+    callOptions?: TkwfCallOptions;
   }): Promise<ExternalLoginResult> {
     if (!input.ticket || !input.ticket.trim()) {
       throw new DomainClientError(
@@ -773,8 +789,8 @@ export class RestTransport extends BaseHttpTransport {
       field: "exchangeTicket",
       type: "mutation",
       variables: body,
-      signal: input.signal,
       timestamp,
+      ...logicalCallOptions(input.callOptions),
     };
 
     return this.executeHttp<ExternalLoginResult>(

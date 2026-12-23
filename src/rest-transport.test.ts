@@ -366,6 +366,40 @@ describe("RestTransport", () => {
     });
   });
 
+  describe("v4.10.185 C-34 subDomain metadata validation", () => {
+    it("rejects non-string subDomain and subDomainRoutePrefix before fetch", async () => {
+      const fetchMock = mockFetch({ ok: true });
+      const transport = restTransport({
+        url: "http://localhost:5000",
+        restOperations: {
+          badSub: {
+            method: "GET",
+            route: "/probe",
+            moduleKey: "M",
+            moduleDefaultPrefix: "m",
+            subDomain: 123 as unknown as string,
+            bindings: [],
+          },
+          badPrefix: {
+            method: "GET",
+            route: "/probe",
+            moduleKey: "M",
+            moduleDefaultPrefix: "m",
+            subDomain: "StoreInfo",
+            subDomainRoutePrefix: {} as unknown as string,
+            bindings: [],
+          },
+        },
+      });
+
+      await expect(transport.execute({ field: "badSub", type: "query" }))
+        .rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      await expect(transport.execute({ field: "badPrefix", type: "query" }))
+        .rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
   describe("urlMap", () => {
     it("uses urlMap as explicit escape when meta absent", async () => {
       const fetchMock = mockFetch({ ok: true });
@@ -641,6 +675,80 @@ describe("RestTransport", () => {
       const body = JSON.parse((call[1] as Record<string, unknown>).body as string);
       expect(body).toEqual({ code: "abc123", state: "xyz" });
       expect(result).toEqual(loginResult);
+    });
+
+    it("v4.10.185 C-33: capability API writes callOptions into RequestContext", async () => {
+      mockFetch(loginResult);
+      let seen: { timeoutMs?: number; tenantId?: unknown; idempotencyKey?: string; signal?: AbortSignal } | undefined;
+      const transport = restTransport({
+        url: "http://localhost:5000",
+        onRequest: (req) => { seen = req; },
+      });
+      const ac = new AbortController();
+
+      await transport.loginByExternal({
+        channelType: "wechat",
+        parameters: { code: "abc" },
+        callOptions: {
+          signal: ac.signal, timeoutMs: 1234, tenantId: "tenant-1", idempotencyKey: "idem-1",
+        },
+      });
+
+      expect(seen?.timeoutMs).toBe(1234);
+      expect(seen?.tenantId).toBe("tenant-1");
+      expect(seen?.idempotencyKey).toBe("idem-1");
+      expect(seen?.signal).toBeDefined();
+    });
+
+    it("v4.10.185 C-33: capability API passes caller signal when timeoutMs is absent", async () => {
+      mockFetch(loginResult);
+      let seenSignal: AbortSignal | undefined;
+      const transport = restTransport({
+        url: "http://localhost:5000",
+        onRequest: (req) => { seenSignal = req.signal; },
+      });
+      const ac = new AbortController();
+
+      await transport.loginByExternal({
+        channelType: "wechat",
+        parameters: { code: "abc" },
+        callOptions: { signal: ac.signal },
+      });
+
+      expect(seenSignal).toBe(ac.signal);
+    });
+
+    it("v4.10.185 C-33: remaining capability APIs forward callOptions", async () => {
+      const seen: Array<{ timeoutMs?: number; tenantId?: unknown; idempotencyKey?: string }> = [];
+      const transport = restTransport({
+        url: "http://localhost:5000",
+        onRequest: (req) => {
+          seen.push({
+            timeoutMs: req.timeoutMs,
+            tenantId: req.tenantId,
+            idempotencyKey: req.idempotencyKey,
+          });
+        },
+      });
+      const callOptions = { timeoutMs: 100, tenantId: "t-cap", idempotencyKey: "k-cap" };
+
+      mockFetch(loginResult);
+      await transport.refreshToken({ refreshToken: "rt-1", callOptions });
+      mockFetch(loginResult);
+      await transport.loginByTicket({ ticket: "t-1", callOptions });
+      mockFetch({ provider: "p", channelType: "c", channelId: "i", externalUserId: "u" });
+      await transport.redeemTicket({ ticket: "t-1", callOptions });
+      mockFetch(loginResult);
+      await transport.exchangeTicket({
+        ticket: "t-1", codeVerifier: "v", appId: "a", callOptions,
+      });
+
+      expect(seen).toHaveLength(4);
+      for (const entry of seen) {
+        expect(entry).toEqual({
+          timeoutMs: 100, tenantId: "t-cap", idempotencyKey: "k-cap",
+        });
+      }
     });
 
     it("loginByExternal: {channelType} template replaced via encodeURIComponent", async () => {

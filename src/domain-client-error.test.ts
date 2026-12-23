@@ -242,5 +242,10 @@ describe("toErrorCode", () => {
       expect(toErrorCode(401, undefined, '{"errorCode":"AUTH_FAILED"}')).toBe("AUTH_FAILED");
       expect(toErrorCode(401, undefined, '{"errorCode":"AUTH_REQUIRED"}')).toBe("AUTH_REQUIRED");
     });
+
+    it("v4.10.185 C-27: GraphQL extensions.code INVALID_ARGUMENT maps canonically (17-code snapshot)", () => {
+      expect(toErrorCode(200, [{ message: "Invalid pagination cursor", extensions: { code: "INVALID_ARGUMENT" } }]))
+        .toBe("INVALID_ARGUMENT");
+    });
   });
 });

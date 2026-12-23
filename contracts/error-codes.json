@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "sourceHash": "sha256:f00a1e9a4c8c59eda1b691af2550b4d31614b947004c5627e4edd73509b465b4",
+  "sourceHash": "sha256:01352cafcd9acbeea9f7d02348711e4cbebf01ce17fa6200a47c9fb0f9db5eb4",
   "codes": [
     {
       "name": "AuthRequired",
@@ -39,6 +39,14 @@
       "code": "VALIDATION_ERROR",
       "category": "business",
       "description": "参数校验失败。",
+      "defaultHandling": "showValidation",
+      "clientOnly": false
+    },
+    {
+      "name": "InvalidArgument",
+      "code": "INVALID_ARGUMENT",
+      "category": "business",
+      "description": "请求参数无效（如分页游标格式错误）。",
       "defaultHandling": "showValidation",
       "clientOnly": false
     },

@@ -6,6 +6,7 @@ import {
   type SignHandler,
   type RequestContext,
   type ResponseContext,
+  type TkwfCallOptions,
 } from "./transport";
 import { RestTransport, type TkwfRestOperationMeta } from "./rest-transport";
 import { TkwfEventBus, type EventHandler } from "./event";
@@ -325,16 +326,24 @@ export class DomainHostClient {
    * V4.5: 一行代码登录。
    * 自动创建 Guest 用户，根据 useSecureLogin 选项选择安全或明文路径。
    */
-  async loginAs(userName: string, password: string): Promise<import("./domain-client-user").LoginPayload> {
-    return this.GetGuest().loginAs(userName, password);
+  async loginAs(
+    userName: string,
+    password: string,
+    callOptions?: TkwfCallOptions,
+  ): Promise<import("./domain-client-user").LoginPayload> {
+    return this.GetGuest().loginAs(userName, password, callOptions);
   }
 
   /**
    * V4.5: 一行代码安全注册。
    * 自动生成 salt → PBKDF2 → 提交到服务端。
    */
-  async registerSecure(userName: string, password: string): Promise<import("./domain-client-user").RegisterResult> {
-    return this.GetGuest().registerSecure(userName, password);
+  async registerSecure(
+    userName: string,
+    password: string,
+    callOptions?: TkwfCallOptions,
+  ): Promise<import("./domain-client-user").RegisterResult> {
+    return this.GetGuest().registerSecure(userName, password, undefined, callOptions);
   }
 
   /**

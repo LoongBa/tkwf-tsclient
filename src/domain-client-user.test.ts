@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { DomainClientUser } from "./domain-client-user";
 import { DomainClientError } from "./domain-client-error";
 import type { Transport, ExternalLoginResult } from "./transport";
+import { AuthCrypto, type AuthCryptoApi } from "./crypto";
 
 function createMockTransport(): Transport {
   return {
@@ -1044,6 +1045,181 @@ describe("DomainClientUser", () => {
 
         await expect(user.exchangeTicket("t-1", "v", "a")).rejects.toMatchObject({ code: "EXTERNAL_LOGIN_FAILED" });
       });
+    });
+  });
+
+  describe("v4.10.185 C-33: host convenience methods accept TkwfCallOptions", () => {
+    it("query/mutate forward logical call options", async () => {
+      vi.mocked(transport.execute).mockResolvedValue({ ok: true } as never);
+      const user = new DomainClientUser({ transport, storage, storageKey: "test" });
+      const ac = new AbortController();
+      const options = {
+        signal: ac.signal,
+        timeoutMs: 1500,
+        tenantId: "t1",
+        idempotencyKey: "k1",
+      };
+
+      await user.query("items", {}, options);
+      expect(transport.execute).toHaveBeenLastCalledWith(expect.objectContaining({
+        field: "items",
+        type: "query",
+        signal: ac.signal,
+        timeoutMs: 1500,
+        tenantId: "t1",
+        idempotencyKey: "k1",
+      }));
+
+      await user.mutate("save", { id: 1 }, options);
+      expect(transport.execute).toHaveBeenLastCalledWith(expect.objectContaining({
+        field: "save",
+        type: "mutation",
+        signal: ac.signal,
+        timeoutMs: 1500,
+        tenantId: "t1",
+        idempotencyKey: "k1",
+      }));
+    });
+
+    it("logout/ping forward call options", async () => {
+      vi.mocked(transport.execute).mockResolvedValue({
+        logout: { success: true },
+        ping: { success: true, isAuthenticated: true },
+      } as never);
+      const user = new DomainClientUser({ transport, storage, storageKey: "test" });
+      user.sessionKey = "sk";
+      user.isAuthenticated = true;
+      const options = { timeoutMs: 2500, tenantId: null, idempotencyKey: "idem" };
+
+      await user.logout(false, options);
+      expect(transport.execute).toHaveBeenLastCalledWith(expect.objectContaining({
+        field: "logout",
+        timeoutMs: 2500,
+        tenantId: null,
+        idempotencyKey: "idem",
+      }));
+
+      await user.ping(options);
+      expect(transport.execute).toHaveBeenLastCalledWith(expect.objectContaining({
+        field: "ping",
+        timeoutMs: 2500,
+        tenantId: null,
+        idempotencyKey: "idem",
+      }));
+    });
+
+    it("capability calls forward callOptions object (no signal top-level)", async () => {
+      const loginByTicket = vi.fn(async () => ({
+        accessToken: "at1",
+        refreshToken: "rt1",
+        tokenType: "Bearer",
+        expiresIn: 3600,
+      }));
+      (transport as Transport).loginByTicket = loginByTicket;
+      const user = new DomainClientUser({ transport, storage, storageKey: "test" });
+      const options = { timeoutMs: 500, tenantId: "t2", idempotencyKey: "cap" };
+
+      await user.loginByTicket("t-1", "wechat", options);
+
+      expect(loginByTicket).toHaveBeenCalledWith(expect.objectContaining({
+        ticket: "t-1",
+        channelId: "wechat",
+        callOptions: options,
+      }));
+    });
+
+    it("loginAs secure default path forwards callOptions to both compound requests", async () => {
+      const execute = vi.fn()
+        .mockResolvedValueOnce({
+          requestChallenge: {
+            challengeToken: "Y3Q=",
+            salt: "00112233445566778899aabbccddeeff",
+            iterations: 1,
+          },
+        })
+        .mockResolvedValueOnce({ loginByContext: { success: true, sessionKey: "sk" } });
+      const user = new DomainClientUser({
+        transport: { execute } as unknown as Transport,
+        storage,
+        storageKey: "test",
+      });
+
+      await user.loginAs("admin", "secret", {
+        timeoutMs: 5000,
+        tenantId: "tenant-1",
+        idempotencyKey: "login-key",
+      });
+
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(execute.mock.calls[0][0]).toEqual(expect.objectContaining({
+        field: "requestChallenge",
+        tenantId: "tenant-1",
+        idempotencyKey: "login-key",
+      }));
+      expect(execute.mock.calls[1][0]).toEqual(expect.objectContaining({
+        field: "loginByContext",
+        tenantId: "tenant-1",
+        idempotencyKey: "login-key",
+      }));
+      expect((execute.mock.calls[0][0] as { timeoutMs?: number }).timeoutMs)
+        .toBeGreaterThan(0);
+      expect((execute.mock.calls[1][0] as { timeoutMs?: number }).timeoutMs)
+        .toBeGreaterThan(0);
+    });
+
+    it("compound login caller cancel wins over expired deadline during PBKDF2", async () => {
+      const execute = vi.fn()
+        .mockResolvedValueOnce({
+          requestChallenge: {
+            challengeToken: "Y3Q=",
+            salt: "00112233445566778899aabbccddeeff",
+            iterations: 1,
+          },
+        })
+        .mockResolvedValueOnce({ loginByContext: { success: true, sessionKey: "sk" } });
+      const user = new DomainClientUser({
+        transport: { execute } as unknown as Transport,
+        storage,
+        storageKey: "test",
+      });
+      const ac = new AbortController();
+      setTimeout(() => ac.abort(), 5);
+      const fakeCrypto = {
+        ...AuthCrypto,
+        pbkdf2: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          return new Uint8Array(32);
+        },
+        hmac: async () => "deadbeef",
+      } as AuthCryptoApi;
+
+      await expect(user.loginSecure("admin", "secret", { crypto: fakeCrypto }, {
+        timeoutMs: 20,
+        signal: ac.signal,
+      })).rejects.toMatchObject({ code: "CANCELLED" });
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
+    it("registerSecure deadline expires after slow PBKDF2 without submitting", async () => {
+      const execute = vi.fn();
+      const user = new DomainClientUser({
+        transport: { execute } as unknown as Transport,
+        storage,
+        storageKey: "test",
+      });
+      const fakeCrypto = {
+        ...AuthCrypto,
+        pbkdf2: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          return new Uint8Array(32);
+        },
+      } as AuthCryptoApi;
+
+      await expect(user.registerSecure("admin", "secret", {
+        crypto: fakeCrypto,
+        iterations: 1,
+      }, { timeoutMs: 20 })).rejects.toMatchObject({ code: "TIMEOUT" });
+      expect(execute).not.toHaveBeenCalled();
     });
   });
 });

@@ -76,6 +76,11 @@ export abstract class BaseHttpTransport implements Transport {
       );
     }
 
+    // ⓪a v4.10.185 (C-33): pre-cancelled caller fails fast before hooks / I/O (parity with Dart/ArkTS).
+    if (ctx.signal?.aborted === true) {
+      throw new DomainClientError("Request cancelled", "CANCELLED");
+    }
+
     // ⓪b First-wins cancel/timeout composition (only when timeoutMs is present).
     let controller: AbortController | undefined;
     let callerSignal: AbortSignal | undefined;

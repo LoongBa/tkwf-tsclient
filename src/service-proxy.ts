@@ -1,4 +1,4 @@
-import type { Transport, TkwfCallOptions } from "./transport";
+import { logicalCallOptions, type Transport, type TkwfCallOptions } from "./transport";
 import { ChainablePromise } from "./chainable";
 import { DomainClientError } from "./domain-client-error";
 
@@ -153,10 +153,7 @@ export class ServiceProxy {
                     selection: sel,
                     sessionKey: this.sessionKey ?? undefined,
                     bearerToken: this.bearerToken ?? undefined,  // V1.0.12: JWT 会话 Bearer 透传（M6）
-                    signal: options?.signal,
-                    ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-                    ...(options?.tenantId !== undefined ? { tenantId: options.tenantId } : {}),
-                    ...(options?.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+                    ...logicalCallOptions(options),
                   })
                   .then((result) => {
                     // 解包 GraphQL `data` 字段键：execute() 返回 { [field]: 数据 }

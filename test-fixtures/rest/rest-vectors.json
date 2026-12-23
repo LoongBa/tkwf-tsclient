@@ -169,6 +169,32 @@
       "subDomainRoutePrefix": "t",
       "bindings": []
     },
+    "subDomainOnlyOp": {
+      "method": "GET",
+      "route": "/store-info/list",
+      "moduleKey": "",
+      "moduleDefaultPrefix": "",
+      "subDomain": "StoreInfo",
+      "bindings": []
+    },
+    "subDomainEmptyOp": {
+      "method": "GET",
+      "route": "/store-info/list",
+      "moduleKey": "",
+      "moduleDefaultPrefix": "",
+      "subDomain": "",
+      "subDomainRoutePrefix": "store",
+      "bindings": []
+    },
+    "subDomainSlashOp": {
+      "method": "GET",
+      "route": "/store-info/list",
+      "moduleKey": "",
+      "moduleDefaultPrefix": "",
+      "subDomain": "StoreInfo",
+      "subDomainRoutePrefix": "/store/",
+      "bindings": []
+    },
     "selOp": {
       "method": "GET",
       "route": "/sel",
@@ -356,10 +382,47 @@
       "expectContentType": null
     },
     {
-      "name": "subDomain/subDomainRoutePrefix are emitted but not consumed by runtime",
+      "name": "v4.10.185: subDomainRoutePrefix overrides subDomain after module prefix",
       "field": "subDomainOp",
       "type": "query",
-      "expectUrl": "/api/sub/sub",
+      "expectUrl": "/api/sub/t/sub",
+      "expectMethod": "GET",
+      "expectBody": null,
+      "expectContentType": null
+    },
+    {
+      "name": "v4.10.185: subDomain only inserts nested segment (no module prefix)",
+      "field": "subDomainOnlyOp",
+      "type": "query",
+      "expectUrl": "/api/StoreInfo/store-info/list",
+      "expectMethod": "GET",
+      "expectBody": null,
+      "expectContentType": null
+    },
+    {
+      "name": "v4.10.185: empty subDomain ignores subDomainRoutePrefix (hasSubDomain guard)",
+      "field": "subDomainEmptyOp",
+      "type": "query",
+      "expectUrl": "/api/store-info/list",
+      "expectMethod": "GET",
+      "expectBody": null,
+      "expectContentType": null
+    },
+    {
+      "name": "v4.10.185: leading/trailing slashes on subDomainRoutePrefix are trimmed",
+      "field": "subDomainSlashOp",
+      "type": "query",
+      "expectUrl": "/api/store/store-info/list",
+      "expectMethod": "GET",
+      "expectBody": null,
+      "expectContentType": null
+    },
+    {
+      "name": "v4.10.185: module prefix override still stacks before subDomain",
+      "field": "subDomainOp",
+      "type": "query",
+      "restModulePrefixes": { "Sub": "custom" },
+      "expectUrl": "/api/custom/t/sub",
       "expectMethod": "GET",
       "expectBody": null,
       "expectContentType": null

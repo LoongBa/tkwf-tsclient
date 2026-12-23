@@ -1,4 +1,11 @@
-import { type Transport, type ExternalLoginResult, type RedeemedTicketPayload } from "./transport";
+import {
+  logicalCallOptions,
+  validateCallOptionsTimeout,
+  type Transport,
+  type ExternalLoginResult,
+  type RedeemedTicketPayload,
+  type TkwfCallOptions,
+} from "./transport";
 import { DomainClientError } from "./domain-client-error";
 import { ServiceProxy } from "./service-proxy";
 import type { ChainablePromise } from "./chainable";
@@ -216,9 +223,10 @@ export class DomainClientUser {
   async loginAs(
     userName: string,
     password: string,
+    callOptions?: TkwfCallOptions,
   ): Promise<LoginPayload> {
     if (this._useSecureLogin) {
-      return this.loginSecure(userName, password);
+      return this.loginSecure(userName, password, undefined, callOptions);
     }
     // 兼容明文路径
     const result = await this.transport.execute<{
@@ -228,6 +236,7 @@ export class DomainClientUser {
       type: "mutation",
       variables: { userName, password },
       selection: "success userName displayName sessionKey accessToken refreshToken expiresAt deviceId",
+      ...logicalCallOptions(callOptions),
     });
 
     const payload = result.loginByPassword;
@@ -247,6 +256,7 @@ export class DomainClientUser {
   async loginBySms(
     mobile: string,
     captcha: string,
+    callOptions?: TkwfCallOptions,
   ): Promise<LoginPayload> {
     const result = await this.transport.execute<{
       loginBySms: LoginPayload;
@@ -255,6 +265,7 @@ export class DomainClientUser {
       type: "mutation",
       variables: { mobile, captcha },
       selection: "success userName displayName sessionKey accessToken refreshToken expiresAt deviceId",
+      ...logicalCallOptions(callOptions),
     });
 
     const payload = result.loginBySms;
@@ -274,13 +285,13 @@ export class DomainClientUser {
   //    restPathPrefix/urlMap 映射，GraphQL transport 不适用，守卫拒绝）──
 
   /** V1.1.0: 短信门禁取 CAPTCHA 题——`POST auth/sms/chaptcha`（field 经 urlMap 可覆盖到 `/m/{mid}/api/auth/sms/...`）。payload 交由前端渲染。 */
-  async issueChaptcha(signal?: AbortSignal): Promise<ChaptchaChallenge> {
+  async issueChaptcha(callOptions?: TkwfCallOptions): Promise<ChaptchaChallenge> {
     this.ensureRestChannel("issueChaptcha");
     return this.transport.execute<ChaptchaChallenge>({
       field: "auth/sms/chaptcha",
       type: "mutation",
       variables: {},
-      signal,
+      ...logicalCallOptions(callOptions),
     });
   }
 
@@ -293,7 +304,7 @@ export class DomainClientUser {
     mobile: string,
     challengeId: string,
     answer: string,
-    signal?: AbortSignal,
+    callOptions?: TkwfCallOptions,
   ): Promise<SmsCodeSendResult> {
     this.ensureRestChannel("sendSmsCode");
     if (!mobile || !challengeId || !answer) {
@@ -306,7 +317,7 @@ export class DomainClientUser {
       field: "auth/sms/send-code",
       type: "mutation",
       variables: { mobile, chaptcha: `${challengeId.trim()}:${answer.trim()}` },
-      signal,
+      ...logicalCallOptions(callOptions),
     });
   }
 
@@ -322,7 +333,7 @@ export class DomainClientUser {
   async loginBySmsCode<T = unknown>(
     mobile: string,
     code: string,
-    signal?: AbortSignal,
+    callOptions?: TkwfCallOptions,
   ): Promise<T> {
     this.ensureRestChannel("loginBySmsCode");
     if (!mobile || !code) {
@@ -335,7 +346,7 @@ export class DomainClientUser {
       field: "auth/sms/login",
       type: "mutation",
       variables: { mobile, code },
-      signal,
+      ...logicalCallOptions(callOptions),
     });
   }
 
@@ -361,6 +372,7 @@ export class DomainClientUser {
       authInfo?: string;
       deviceId?: string;
     },
+    callOptions?: TkwfCallOptions,
   ): Promise<LoginPayload> {
     const result = await this.transport.execute<{ loginByContext: LoginPayload }>({
       field: "loginByContext",
@@ -377,6 +389,7 @@ export class DomainClientUser {
         },
       },
       selection: "success userName displayName sessionKey accessToken refreshToken expiresAt deviceId",
+      ...logicalCallOptions(callOptions),
     });
 
     const payload = result.loginByContext;
@@ -424,7 +437,7 @@ export class DomainClientUser {
   async loginByTicket(
     ticket: string,
     channelId?: string,
-    options?: { signal?: AbortSignal },
+    callOptions?: TkwfCallOptions,
   ): Promise<ExternalLoginResult> {
     const channel = this.getExternalChannel();
     if (!channel || !channel.loginByTicket) {
@@ -434,7 +447,11 @@ export class DomainClientUser {
         "EXTERNAL_LOGIN_FAILED",
       );
     }
-    const result = await channel.loginByTicket({ ticket, channelId, signal: options?.signal });
+    const result = await channel.loginByTicket({
+      ticket,
+      ...(channelId !== undefined ? { channelId } : {}),
+      ...(callOptions !== undefined ? { callOptions } : {}),
+    });
     this.applyExternalSession(result, "loginByTicket");
     return result;
   }
@@ -449,7 +466,7 @@ export class DomainClientUser {
    */
   async redeemTicket(
     ticket: string,
-    options?: { signal?: AbortSignal },
+    callOptions?: TkwfCallOptions,
   ): Promise<RedeemedTicketPayload> {
     const channel = this.getExternalChannel();
     if (!channel || !channel.redeemTicket) {
@@ -459,7 +476,10 @@ export class DomainClientUser {
         "EXTERNAL_LOGIN_FAILED",
       );
     }
-    return channel.redeemTicket({ ticket, signal: options?.signal });
+    return channel.redeemTicket({
+      ticket,
+      ...(callOptions !== undefined ? { callOptions } : {}),
+    });
   }
 
   /**
@@ -475,7 +495,7 @@ export class DomainClientUser {
     codeVerifier: string,
     appId: string,
     state?: string,
-    options?: { signal?: AbortSignal },
+    callOptions?: TkwfCallOptions,
   ): Promise<ExternalLoginResult> {
     const channel = this.getExternalChannel();
     if (!channel || !channel.exchangeTicket) {
@@ -489,8 +509,8 @@ export class DomainClientUser {
       ticket,
       codeVerifier,
       appId,
-      state,
-      signal: options?.signal,
+      ...(state !== undefined ? { state } : {}),
+      ...(callOptions !== undefined ? { callOptions } : {}),
     });
     this.applyExternalSession(result, "exchangeTicket");
     return result;
@@ -529,7 +549,7 @@ export class DomainClientUser {
   async loginByExternal(
     channelType: string,
     parameters: Record<string, string>,
-    options?: { signal?: AbortSignal },
+    callOptions?: TkwfCallOptions,
   ): Promise<ExternalLoginResult> {
     // 前置守卫（P7 缺省=守卫硬失败，不静默；不送服务端）
     if (!channelType || !channelType.trim()) {
@@ -557,7 +577,7 @@ export class DomainClientUser {
     const result = await channel.loginByExternal({
       channelType: channelType.trim(),
       parameters,
-      signal: options?.signal,
+      ...(callOptions !== undefined ? { callOptions } : {}),
     });
 
     // 守卫：wire 契约缺 AccessToken（含 casing 错误——服务端返 snake_case 时 accessToken undefined）→ 显式错误
@@ -591,7 +611,7 @@ export class DomainClientUser {
    *   不触发 onUnauthorized 二次——防循环；S4 语义分层）
    * - 网络失败（NETWORK_ERROR/TIMEOUT/CANCELLED）→ 保留 externalSession（access 仍可用至过期），原样抛错
    */
-  async refreshJwt(signal?: AbortSignal): Promise<ExternalLoginResult> {
+  async refreshJwt(callOptions?: TkwfCallOptions): Promise<ExternalLoginResult> {
     if (!this.externalSession) {
       throw new DomainClientError(
         "External session refresh failed: no active JWT session.",
@@ -610,7 +630,7 @@ export class DomainClientUser {
     try {
       const result = await channel.refreshToken({
         refreshToken: this.externalSession.refreshToken,
-        signal,
+        ...(callOptions !== undefined ? { callOptions } : {}),
       });
 
       // 成功 → 更新会话（refresh rotation：新 token 对 + 新 expiresAt）
@@ -655,10 +675,19 @@ export class DomainClientUser {
       iterations?: number;
       onProgress?: (phase: "hashing" | "signing" | "submitting") => void;
     },
+    callOptions?: TkwfCallOptions,
   ): Promise<LoginPayload> {
+    // v4.10.185 (C-33, R1-C3): compound logical call — validate + deadline budget at entry
+    // (covers requestChallenge + PBKDF2/HMAC + loginByContext submit).
+    validateCallOptionsTimeout(callOptions);
+    const deadline = callOptions?.timeoutMs !== undefined
+      ? Date.now() + callOptions.timeoutMs
+      : undefined;
     const cryptoImpl = options?.crypto ?? AuthCrypto;
 
     // Step 1: Request challenge
+    const challengeCallOptions = DomainClientUser.stepCallOptions(
+      callOptions, deadline, "loginSecure");
     options?.onProgress?.("hashing");
     const challenge = await this.transport.execute<{
       requestChallenge: ChallengeResponse;
@@ -667,24 +696,56 @@ export class DomainClientUser {
       type: "query",
       variables: { userName },
       selection: "challengeToken salt iterations",
+      ...logicalCallOptions(challengeCallOptions),
     });
 
     const { challengeToken, salt, iterations } = challenge.requestChallenge;
     const iters = options?.iterations ?? iterations;
 
     // Step 2: Compute clientHash = PBKDF2(password, salt, iterations)
+    DomainClientUser.stepCallOptions(callOptions, deadline, "loginSecure");
+
     const clientHash = await cryptoImpl.pbkdf2(password, salt, iters);
 
     // Step 3: Compute response = HMAC(clientHash, challengeToken)
+    DomainClientUser.stepCallOptions(callOptions, deadline, "loginSecure");
     options?.onProgress?.("signing");
     const response = await cryptoImpl.hmac(clientHash, challengeToken);
 
     // Step 4: Submit via loginByContext with SecurePassword authType
+    const submitCallOptions = DomainClientUser.stepCallOptions(
+      callOptions, deadline, "loginSecure");
     options?.onProgress?.("submitting");
-    return this.loginByContext(userName, response, {
-      authType: "SECURE_PASSWORD",
-      authInfo: challengeToken,
-    });
+    return this.loginByContext(
+      userName,
+      response,
+      {
+        authType: "SECURE_PASSWORD",
+        authInfo: challengeToken,
+      },
+      submitCallOptions,
+    );
+  }
+
+  /** v4.10.185 (C-33, R1-C3): derives a child call budget from the compound-call deadline. */
+  private static stepCallOptions(
+    callOptions: TkwfCallOptions | undefined,
+    deadline: number | undefined,
+    operation: string,
+  ): TkwfCallOptions | undefined {
+    // Caller cancellation wins over timeout (first-wins, matching transport semantics).
+    if (callOptions?.signal?.aborted === true) {
+      throw new DomainClientError("Request cancelled", "CANCELLED");
+    }
+    if (deadline === undefined) return callOptions;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new DomainClientError(
+        `${operation} timed out before completing all steps.`,
+        "TIMEOUT",
+      );
+    }
+    return { ...(callOptions ?? {}), timeoutMs: remaining };
   }
 
   /**
@@ -699,13 +760,21 @@ export class DomainClientUser {
       crypto?: AuthCryptoApi;
       iterations?: number;
     },
+    callOptions?: TkwfCallOptions,
   ): Promise<RegisterResult> {
+    validateCallOptionsTimeout(callOptions);
+    const deadline = callOptions?.timeoutMs !== undefined
+      ? Date.now() + callOptions.timeoutMs
+      : undefined;
     const cryptoImpl = options?.crypto ?? AuthCrypto;
     const iters = options?.iterations ?? 600000;
+    DomainClientUser.stepCallOptions(callOptions, deadline, "registerSecure");
     const salt = cryptoImpl.randomSalt();
     const clientHashBytes = await cryptoImpl.pbkdf2(password, salt, iters);
     const clientHash = cryptoImpl.bytesToHex(clientHashBytes);
 
+    const submitCallOptions = DomainClientUser.stepCallOptions(
+      callOptions, deadline, "registerSecure");
     const result = await this.transport.execute<{
       registerSecure: RegisterResult;
     }>({
@@ -720,13 +789,17 @@ export class DomainClientUser {
         },
       },
       selection: "success message",
+      ...logicalCallOptions(submitCallOptions),
     });
 
     return result.registerSecure;
   }
 
   /** Logout */
-  async logout(broadcast: boolean = false): Promise<void> {
+  async logout(
+    broadcast: boolean = false,
+    callOptions?: TkwfCallOptions,
+  ): Promise<void> {
     if (this.isAuthenticated) {
       try {
         await this.transport.execute<{ logout: LoginPayload }>({
@@ -736,6 +809,7 @@ export class DomainClientUser {
           sessionKey: this.sessionKey ?? undefined,
           bearerToken: this.bearerAuthorization,  // V1.0.12: JWT 会话 logout 同样携带
           selection: "success",
+          ...logicalCallOptions(callOptions),
         });
       } catch {
         // Best-effort: clear local state regardless
@@ -745,7 +819,7 @@ export class DomainClientUser {
   }
 
   /** Session heartbeat */
-  async ping(): Promise<PingResult | null> {
+  async ping(callOptions?: TkwfCallOptions): Promise<PingResult | null> {
     try {
       const result = await this.transport.execute<{ ping: PingResult }>({
         field: "ping",
@@ -753,6 +827,7 @@ export class DomainClientUser {
         sessionKey: this.sessionKey ?? undefined,
         bearerToken: this.bearerAuthorization,  // V1.0.12: JWT 会话 ping 同样携带
         selection: "success isAuthenticated userName sessionKey",
+        ...logicalCallOptions(callOptions),
       });
       return result.ping;
     } catch {
@@ -764,7 +839,7 @@ export class DomainClientUser {
   async query<TData = unknown, TVars = Record<string, unknown>>(
     field: string,
     variables?: TVars,
-    options?: { signal?: AbortSignal },
+    callOptions?: TkwfCallOptions,
   ): Promise<TData> {
     return this.transport.execute<TData>({
       field,
@@ -772,7 +847,7 @@ export class DomainClientUser {
       variables: variables as Record<string, unknown> | undefined,
       sessionKey: this.sessionKey ?? undefined,
       bearerToken: this.bearerAuthorization,  // V1.0.12: JWT 会话
-      signal: options?.signal,
+      ...logicalCallOptions(callOptions),
     });
   }
 
@@ -780,7 +855,7 @@ export class DomainClientUser {
   async mutate<TData = unknown, TVars = Record<string, unknown>>(
     field: string,
     variables?: TVars,
-    options?: { signal?: AbortSignal },
+    callOptions?: TkwfCallOptions,
   ): Promise<TData> {
     return this.transport.execute<TData>({
       field,
@@ -788,7 +863,7 @@ export class DomainClientUser {
       variables: variables as Record<string, unknown> | undefined,
       sessionKey: this.sessionKey ?? undefined,
       bearerToken: this.bearerAuthorization,  // V1.0.12: JWT 会话
-      signal: options?.signal,
+      ...logicalCallOptions(callOptions),
     });
   }
 
