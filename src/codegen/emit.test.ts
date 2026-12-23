@@ -180,7 +180,7 @@ describe("S1.3 TS client emitter (IR only)", () => {
       headers: new Headers(),
     } as Response);
     try {
-      const transport = new RestTransport({ url: "http://localhost:5000", restOperations });
+      const transport = new RestTransport({ url: "http://localhost:5000", restOperations , restPrefixDiagnostics: "off" });
       await transport.execute({
         field: "loginByPassword",
         type: "mutation",

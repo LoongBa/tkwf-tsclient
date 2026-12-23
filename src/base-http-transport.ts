@@ -54,11 +54,18 @@ export abstract class BaseHttpTransport implements Transport {
   /**
    * Execute an HTTP request through the full lifecycle.
    *
-   * @param request - The pre-built HTTP request (url, method, headers, body string)
+   * @param request - The pre-built HTTP request (url, method, headers, body string or FormData)
    * @param ctx     - Request context for interceptors and timing
    */
   protected async executeHttp<T>(
-    request: { url: string; method: string; headers: Record<string, string>; body: string },
+    request: {
+      url: string;
+      method: string;
+      headers: Record<string, string>;
+      body: string | FormData;
+      /** v4.10.188 (C-1) R1 MAJOR-2: per-request credentials (default "same-origin"; upload keeps "include"). */
+      credentials?: RequestCredentials;
+    },
     ctx: RequestContext,
   ): Promise<T> {
     const startTime =
@@ -126,13 +133,13 @@ export abstract class BaseHttpTransport implements Transport {
         request.headers["X-Tenant-Id"] = tenantId;
       }
 
-      // ② signHandler — adds extra headers
+      // ② signHandler — adds extra headers（v4.10.188: FormData 上传不伪造 body 字符串）
       if (this.options.signHandler) {
         const extraHeaders = await this.options.signHandler({
           url: request.url,
           method: request.method,
           headers: request.headers,
-          body: request.body,
+          body: typeof request.body === "string" ? request.body : undefined,
           timestamp: ctx.timestamp,
         });
         Object.assign(request.headers, extraHeaders);
@@ -147,9 +154,9 @@ export abstract class BaseHttpTransport implements Transport {
           response = await fetch(request.url, {
             method: request.method,
             headers: request.headers,
-            credentials: "same-origin",
+            credentials: request.credentials ?? "same-origin",
             signal: ctx.signal,
-            body: request.body || undefined,
+            body: (request.body as BodyInit) || undefined,
           });
         } catch (err) {
           if (ctx.signal?.aborted) {

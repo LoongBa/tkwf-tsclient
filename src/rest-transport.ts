@@ -1,7 +1,7 @@
-import { DomainClientError, toErrorCode } from "./domain-client-error";
-import { BaseHttpTransport } from "./base-http-transport";
+import { DomainClientError } from "./domain-client-error";
 import { logicalCallOptions } from "./transport";
-import type { RequestContext, TransportOptions, ResponseContext, ExternalLoginResult, RedeemedTicketPayload, TkwfCallOptions } from "./transport";
+import type { RequestContext, TransportOptions, ExternalLoginResult, RedeemedTicketPayload, TkwfCallOptions, TkwfRawResultTransport } from "./transport";
+import { BaseHttpTransport } from "./base-http-transport";
 import { parseRpcEventEnvelope, base64UrlDecode, type RpcEventData } from "./event";
 import { QueryString } from "./query-string";
 
@@ -65,6 +65,35 @@ export interface TkwfRestOperationMeta {
   bindings: ReadonlyArray<TkwfRestBinding>;
 }
 
+/** v4.10.188 (C-1b): 前缀漂移诊断模式（默认 warn）。 */
+export type TkwfRestPrefixDiagnosticsMode = "off" | "warn" | "strict";
+
+/** v4.10.188 (C-1b): 单条前缀漂移（四端同一规范）。 */
+export interface TkwfRestPrefixDrift {
+  kind: "basePath" | "modulePrefix";
+  scope: "default" | "extension" | null;
+  moduleKey: string | null;
+  clientValue: string;
+  serverValue: string | null;
+}
+
+/** v4.10.188 (C-1b): 服务端运行时路由清单（GET /_tk/rest-routing）。 */
+export interface TkwfRestRoutingManifest {
+  schemaVersion?: number;
+  restBasePath: string;
+  extensionRestBasePath?: string;
+  modules: Record<string, string>;
+}
+
+/** v4.10.188 (C-1): uploadFile 统一 TkwfCallOptions 选项对象（破坏性签名收敛）。 */
+export interface TkwfUploadOptions {
+  fieldName?: string;
+  extraFields?: Record<string, string>;
+  sessionKey?: string;
+  bearerToken?: string;
+  callOptions?: TkwfCallOptions;
+}
+
 export interface RestTransportOptions extends TransportOptions {
   /**
    * URL path prefix prepended to the operation path (default: `"/api"`).
@@ -98,6 +127,88 @@ export interface RestTransportOptions extends TransportOptions {
    * 空/空白键构造期 fail-loud。
    */
   restModulePrefixes?: Readonly<Record<string, string>>;
+
+  /**
+   * v4.10.188 (C-1b): 前缀漂移诊断模式（默认 `"warn"`）：
+   * 首次 meta 路径 REST 调用前 single-flight 拉取服务端路由清单（匿名/无重试/3s/无拦截器），
+   * 对比 pathPrefix 与生效模块前缀；`warn` 告警+回调继续，`strict` 抛 INVALID_ARGUMENT，`off` 关闭。
+   * manifest 不可达：warn 静默放行（旧服务端），strict 抛错。
+   */
+  restPrefixDiagnostics?: TkwfRestPrefixDiagnosticsMode;
+
+  /** v4.10.188 (C-1b): manifest 路径（host 根相对路径，默认 `/_tk/rest-routing`）。 */
+  restPrefixManifestPath?: string;
+
+  /** v4.10.188 (C-1b): 漂移回调（warn 模式触发；异常隔离）。 */
+  onRestPrefixDrift?: (drifts: TkwfRestPrefixDrift[]) => void;
+}
+
+/**
+ * v4.10.188 (C-1b): 四端同一比较规范——路径前缀 / 模块前缀漂移比较器
+ * （共享向量 `prefixDiagnostics` 锁定；C#/TS/Dart/ArkTS 语义一致）。
+ *
+ * - basePath：按操作 `moduleKey` 是否非空选择作用域（非空 → extensionRestBasePath，否则 restBasePath）；
+ *   与客户端 pathPrefix 规范化（trim '/'）不等 → `{kind:"basePath", scope, moduleKey:null, ...}`（同 scope 去重）。
+ * - modulePrefix：对每个非空 moduleKey（field ASCII 序首个操作的 moduleDefaultPrefix 为默认），
+ *   客户端生效前缀（restModulePrefixes[key] ?? default）与服务端 manifest.modules[key]（缺失=null）比较。
+ * - 排序：kind（basePath 先）→ scope/moduleKey 升序。
+ */
+export function diffRestRouting(
+  manifest: TkwfRestRoutingManifest,
+  pathPrefix: string | undefined,
+  restModulePrefixes: Readonly<Record<string, string>> | undefined,
+  operations: Readonly<Record<string, TkwfRestOperationMeta>>,
+): TkwfRestPrefixDrift[] {
+  const normalize = (value: string | undefined | null): string =>
+    (value ?? "").trim().replace(/^\/+/, "").replace(/\/+$/, "");
+  const entries = Object.keys(operations).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    .map((field) => ({ field, meta: operations[field] }));
+  const drifts: TkwfRestPrefixDrift[] = [];
+  const clientBase = normalize(pathPrefix);
+  const extensionBase = manifest.extensionRestBasePath ?? manifest.restBasePath;
+
+  for (const scope of ["default", "extension"] as const) {
+    const relevant = entries.filter((e) =>
+      ((e.meta.moduleKey ?? "").length > 0 ? "extension" : "default") === scope);
+    if (relevant.length === 0) continue;
+    const serverBase = normalize(scope === "extension" ? extensionBase : manifest.restBasePath);
+    if (clientBase !== serverBase) {
+      drifts.push({ kind: "basePath", scope, moduleKey: null, clientValue: clientBase, serverValue: serverBase });
+    }
+  }
+
+  const moduleDefaults = new Map<string, string>();
+  for (const e of entries) {
+    const key = e.meta.moduleKey ?? "";
+    if (key.length > 0 && !moduleDefaults.has(key)) {
+      moduleDefaults.set(key, e.meta.moduleDefaultPrefix ?? "");
+    }
+  }
+  for (const key of [...moduleDefaults.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const hasOverride = restModulePrefixes !== undefined && hasOwn(restModulePrefixes, key);
+    const clientPrefix = normalize(hasOverride ? restModulePrefixes![key] : moduleDefaults.get(key));
+    const hasServer = Object.prototype.hasOwnProperty.call(manifest.modules ?? {}, key);
+    const serverPrefix = hasServer ? normalize(manifest.modules[key]) : null;
+    if (clientPrefix !== serverPrefix) {
+      drifts.push({
+        kind: "modulePrefix",
+        scope: null,
+        moduleKey: key,
+        clientValue: clientPrefix,
+        serverValue: serverPrefix,
+      });
+    }
+  }
+
+  const kindRank = (d: TkwfRestPrefixDrift): number => (d.kind === "basePath" ? 0 : 1);
+  const cmp = (a: string | null, b: string | null): number => {
+    const left = a ?? "";
+    const right = b ?? "";
+    return left < right ? -1 : left > right ? 1 : 0;
+  };
+  drifts.sort((a, b) =>
+    kindRank(a) - kindRank(b) || cmp(a.scope, b.scope) || cmp(a.moduleKey, b.moduleKey));
+  return drifts;
 }
 
 /**
@@ -288,11 +399,18 @@ function appendRestQuery(
   return out;
 }
 
-export class RestTransport extends BaseHttpTransport {
+export class RestTransport extends BaseHttpTransport implements TkwfRawResultTransport {
+  /** v4.10.188 (C-1 / R1 M-4): REST 返回平铺 DTO（非 GraphQL envelope）；ServiceProxy 按标记直返结果。 */
+  readonly rawResult = true as const;
+
   private pathPrefix: string;
   private urlMap?: Record<string, string>;
   private restOperations?: Readonly<Record<string, TkwfRestOperationMeta>>;
   private restModulePrefixes?: Readonly<Record<string, string>>;
+  private restPrefixDiagnostics: TkwfRestPrefixDiagnosticsMode;
+  private restPrefixManifestPath: string;
+  private onRestPrefixDrift?: (drifts: TkwfRestPrefixDrift[]) => void;
+  private prefixManifestTask?: Promise<TkwfRestRoutingManifest | null>;
 
   constructor(options: RestTransportOptions) {
     super(options);
@@ -322,6 +440,114 @@ export class RestTransport extends BaseHttpTransport {
     this.urlMap = options.urlMap;
     this.restOperations = options.restOperations;
     this.restModulePrefixes = options.restModulePrefixes;
+    const mode = options.restPrefixDiagnostics ?? "warn";
+    if (mode !== "off" && mode !== "warn" && mode !== "strict") {
+      throw new DomainClientError(
+        `RestTransport restPrefixDiagnostics must be "off"|"warn"|"strict" (got ${JSON.stringify(mode)}).`,
+        "INVALID_ARGUMENT",
+      );
+    }
+    this.restPrefixDiagnostics = mode;
+    this.restPrefixManifestPath = options.restPrefixManifestPath ?? "/_tk/rest-routing";
+    this.onRestPrefixDrift = options.onRestPrefixDrift;
+  }
+
+  /**
+   * v4.10.188 (C-1b): lazy single-flight manifest fetch + per-call prefix drift comparison.
+   * Contract: GET `{url 去尾斜杠}{manifestPath}`; anonymous (no auth headers), no retry,
+   * fixed 3s timeout, independent of transport interceptors; failure => unavailable.
+   */
+  private async checkPrefixDiagnostics(
+    field: string,
+    meta: TkwfRestOperationMeta | undefined,
+  ): Promise<void> {
+    const mode = this.restPrefixDiagnostics;
+    if (mode === "off") return;
+    if (!this.prefixManifestTask) {
+      this.prefixManifestTask = this.fetchRoutingManifest();
+    }
+    const manifest = await this.prefixManifestTask;
+    if (manifest === null) {
+      if (mode === "strict") {
+        throw new DomainClientError(
+          `REST routing manifest is unavailable at "${this.restPrefixManifestPath}" (strict prefix diagnostics). ` +
+          "Ensure the server calls UseRestApiService (maps /_tk/rest-routing anonymously) or set restPrefixDiagnostics to \"warn\"/\"off\".",
+          "INVALID_ARGUMENT",
+        );
+      }
+      return;
+    }
+    const synthetic: TkwfRestOperationMeta = meta ?? {
+      method: "POST",
+      route: "",
+      moduleKey: "",
+      moduleDefaultPrefix: "",
+      bindings: [],
+    };
+    const drifts = diffRestRouting(
+      manifest,
+      this.pathPrefix,
+      this.restModulePrefixes,
+      { [field]: synthetic },
+    );
+    if (drifts.length === 0) return;
+    const detail = drifts.map((d) =>
+      d.kind === "basePath"
+        ? `basePath[${d.scope}]: client='${d.clientValue}' server='${d.serverValue}'`
+        : `modulePrefix[${d.moduleKey}]: client='${d.clientValue}' server='${d.serverValue ?? "<missing>"}'`,
+    ).join("; ") + " — check TKWF:Api:RestBasePath / TKWF:Api:Modules:{Key}:Prefix and client restModulePrefixes/restPathPrefix.";
+    if (mode === "strict") {
+      throw new DomainClientError(`REST prefix drift detected before request: ${detail}`, "INVALID_ARGUMENT");
+    }
+    console.warn(`[tkwf] REST prefix drift (operation "${field}"): ${detail}`);
+    try {
+      this.onRestPrefixDrift?.(drifts);
+    } catch {
+      // Diagnostic callback failures are isolated and never block business calls.
+    }
+  }
+
+  private async fetchRoutingManifest(): Promise<TkwfRestRoutingManifest | null> {
+    const base = this.options.url.replace(/\/+$/, "");
+    const manifestPath = this.restPrefixManifestPath.startsWith("/")
+      ? this.restPrefixManifestPath
+      : "/" + this.restPrefixManifestPath;
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : undefined;
+    const timer = controller ? setTimeout(() => controller.abort(), 3000) : undefined;
+    try {
+      const response = await fetch(`${base}${manifestPath}`, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        credentials: "same-origin",
+        signal: controller?.signal,
+      });
+      if (!response.ok) return null;
+      const raw = await response.json() as unknown;
+      return RestTransport.parseManifest(raw);
+    } catch {
+      return null;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  private static parseManifest(raw: unknown): TkwfRestRoutingManifest | null {
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const rec = raw as Record<string, unknown>;
+    if (typeof rec.restBasePath !== "string") return null;
+    if (rec.extensionRestBasePath !== undefined && typeof rec.extensionRestBasePath !== "string") return null;
+    if (rec.modules === null || typeof rec.modules !== "object" || Array.isArray(rec.modules)) return null;
+    const modules: Record<string, string> = {};
+    for (const [key, value] of Object.entries(rec.modules as Record<string, unknown>)) {
+      if (typeof value !== "string") return null;
+      modules[key] = value;
+    }
+    return {
+      schemaVersion: typeof rec.schemaVersion === "number" ? rec.schemaVersion : undefined,
+      restBasePath: rec.restBasePath,
+      extensionRestBasePath: rec.extensionRestBasePath as string | undefined,
+      modules,
+    };
   }
 
   async execute<T>(operation: {
@@ -393,12 +619,6 @@ export class RestTransport extends BaseHttpTransport {
         if (typeof binding.isBodyWrapper !== "boolean") {
           throw restArgError(field, "rest binding isBodyWrapper must be a boolean.");
         }
-        if (binding.isBodyWrapper) {
-          throw restArgError(
-            field,
-            `binding "${binding.name}" is IsBodyWrapper=true (GraphQL-only); REST cannot wrap multiple body fields.`,
-          );
-        }
         const source = normalizeRestSource(binding.source, field);
         const wireKey = binding.wireName.length > 0 ? binding.wireName : binding.name;
         switch (source) {
@@ -416,7 +636,14 @@ export class RestTransport extends BaseHttpTransport {
         }
       }
 
-      if (bodyBindings.length > 1) {
+      const wrapperMode = bodyBindings.some((b) => b.isBodyWrapper);
+      if (wrapperMode && bodyBindings.some((b) => !b.isBodyWrapper)) {
+        throw restArgError(
+          field,
+          `mixed IsBodyWrapper and plain Body bindings are not supported (${bodyBindings.map((b) => b.name).join(", ")}).`,
+        );
+      }
+      if (!wrapperMode && bodyBindings.length > 1) {
         throw restArgError(
           field,
           `multiple Body bindings are not supported (${bodyBindings.map((b) => b.name).join(", ")}).`,
@@ -459,10 +686,23 @@ export class RestTransport extends BaseHttpTransport {
       path = appendRestQuery(path, queryItems, field);
 
       let bodyValue: unknown;
-      if (bodyBindings.length === 1) {
-        bodyValue = readOwnVariable(variables, bodyBindings[0].name);
+      let hasBody: boolean;
+      if (wrapperMode) {
+        // v4.10.188 (C-1): IsBodyWrapper=true —— 构造服务端 {Method}Request record 同形 JSON 对象
+        // （键=wireName、顺序=绑定声明序、缺省值显式 null）。
+        const wrapper: Record<string, unknown> = Object.create(null);
+        for (const b of bodyBindings) {
+          const key = b.wireName.length > 0 ? b.wireName : b.name;
+          wrapper[key] = readOwnVariable(variables, b.name) ?? null;
+        }
+        bodyValue = wrapper;
+        hasBody = true;
+      } else {
+        if (bodyBindings.length === 1) {
+          bodyValue = readOwnVariable(variables, bodyBindings[0].name);
+        }
+        hasBody = bodyValue !== undefined && bodyValue !== null;
       }
-      const hasBody = bodyValue !== undefined && bodyValue !== null;
       if ((method === "GET" || method === "HEAD") && hasBody) {
         throw restArgError(
           field,
@@ -470,11 +710,15 @@ export class RestTransport extends BaseHttpTransport {
         );
       }
       if (hasBody) {
-        body = serializeJsonBody(
-          bodyValue,
-          field,
-          `Body parameter "${bodyBindings[0].name}"`,
-        );
+        if (wrapperMode) {
+          body = serializeJsonBody(bodyValue, field, "Wrapped Body");
+        } else {
+          body = serializeJsonBody(
+            bodyValue,
+            field,
+            `Body parameter "${bodyBindings[0].name}"`,
+          );
+        }
         headers["Content-Type"] = "application/json";
       }
       url = `${this.options.url}${path}`;
@@ -519,6 +763,10 @@ export class RestTransport extends BaseHttpTransport {
 
     if ((method === "GET" || method === "HEAD") && body.length > 0) {
       throw restArgError(field, `method ${method} cannot carry a JSON body.`);
+    }
+
+    if (meta !== undefined) {
+      await this.checkPrefixDiagnostics(field, meta);
     }
 
     const timestamp = new Date().toISOString();
@@ -837,112 +1085,46 @@ export class RestTransport extends BaseHttpTransport {
   }
 
   /**
-   * Upload a file via multipart/form-data POST.
-   * REST-specific capability (not available on GraphQL transport).
+   * Upload a file via multipart/form-data POST (REST capability only).
    *
-   * @param field   - URL path (e.g. `"merchant/upload"`)
-   * @param file    - File or Blob to upload
-   * @param fieldName - Form field name for the file (default: `"file"`)
-   * @param extraFields - Additional form fields
-   * @param sessionKey - Session key for auth header
-   * @param signal  - Optional AbortSignal
+   * v4.10.188 (C-1): unified TkwfCallOptions + full BaseHttpTransport lifecycle
+   * (onRequest / tenant / sign / retry / timeout / cancel / error envelope / onResponse / events).
+   * Breaking: options object replaces legacy positional parameters; kept credentials "include"
+   * (R1 MAJOR-2: cross-origin cookie uploads must not silently regress to same-origin).
    */
   async uploadFile<T>(
     field: string,
     file: Blob,
-    fieldName: string = "file",
-    extraFields?: Record<string, string>,
-    sessionKey?: string,
-    signal?: AbortSignal,
-    bearerToken?: string,  // V1.0.12: 尾参追加（源兼容）；JWT 会话 Bearer 凭据
+    options: TkwfUploadOptions = {},
   ): Promise<T> {
+    const fieldName = options.fieldName ?? "file";
     const urlPath = this.urlMap?.[field] ?? `${this.pathPrefix}/${field}`;
     const url = `${this.options.url}${urlPath}`;
 
     const formData = new FormData();
     formData.append(fieldName, file);
-    if (extraFields) {
-      for (const [key, value] of Object.entries(extraFields)) {
+    if (options.extraFields) {
+      for (const [key, value] of Object.entries(options.extraFields)) {
         formData.append(key, value);
       }
     }
 
     const headers: Record<string, string> = {};
-    if (sessionKey) headers["X-Session-Key"] = sessionKey;
-    if (bearerToken) headers["Authorization"] = `Bearer ${bearerToken}`;  // V1.0.12
-    // v4.10.169 (G14): uploadFile 不经 executeHttp，单独注入租户头
-    const tenantId = this.resolveTenantId();
-    if (tenantId !== undefined) headers["X-Tenant-Id"] = tenantId;
+    if (options.sessionKey) headers["X-Session-Key"] = options.sessionKey;
+    if (options.bearerToken) headers["Authorization"] = `Bearer ${options.bearerToken}`;
 
     const timestamp = new Date().toISOString();
-    const ctx: RequestContext = { field, type: "mutation", timestamp, signal };
+    const ctx: RequestContext = {
+      field,
+      type: "mutation",
+      timestamp,
+      ...logicalCallOptions(options.callOptions),
+    };
 
-    const startTime =
-      typeof performance !== "undefined" ? performance.now() : Date.now();
-
-    // onRequest interceptor
-    if (this.options.onRequest) {
-      const modified = await this.options.onRequest(ctx);
-      if (modified) Object.assign(ctx, modified);
-    }
-
-    // signHandler
-    if (this.options.signHandler) {
-      const extraHeaders = await this.options.signHandler({
-        url,
-        method: "POST",
-        headers,
-        timestamp,
-      });
-      Object.assign(headers, extraHeaders);
-    }
-
-    // fetch with FormData (can't use executeHttp because FormData ≠ string body)
-    let response: Response;
-    try {
-      response = await fetch(url, {
-        method: "POST",
-        headers,
-        credentials: "include",
-        signal: ctx.signal,
-        body: formData,
-      });
-    } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") {
-        throw new DomainClientError("Upload cancelled", "CANCELLED", err);
-      }
-      throw err;
-    }
-
-    if (response.status === 401) {
-      throw new DomainClientError("Session expired", "AUTH_EXPIRED", 401);
-    }
-    if (!response.ok) {
-      throw new DomainClientError(
-        `Upload failed: HTTP ${response.status}`,
-        toErrorCode(response.status),
-        undefined,
-        undefined,
-        { httpStatus: response.status },
-      );
-    }
-
-    const data = (await response.json()) as T;
-
-    const durationMs =
-      typeof performance !== "undefined"
-        ? performance.now() - startTime
-        : Date.now() - (startTime as number);
-
-    // V1.0.8: 上传路径同样提取并携带事件（Oracle S2）
-    const events = this.extractEvents(data, response.headers);
-    if (this.options.onResponse) {
-      this.options.onResponse(
-        { data: data as T, durationMs, request: ctx, ...(events ? { events } : {}) } satisfies ResponseContext<T>,
-        ctx,
-      );
-    }
-
-    return data;
+    await this.checkPrefixDiagnostics(field, undefined);
+    return this.executeHttp<T>(
+      { url, method: "POST", headers, body: formData, credentials: "include" },
+      ctx,
+    );
   }
 }

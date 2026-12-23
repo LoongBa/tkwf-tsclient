@@ -1,6 +1,6 @@
 {
-  "fixtureVersion": 1,
-  "description": "v4.10.174 (ADR159): TS-only REST IR consumption vectors (RestTransport metadata + route/query/body/prefix/fail-loud matrix). Independent from cross-sdk-vectors.json (three-runtime conformance fixture).",
+  "fixtureVersion": 2,
+  "description": "v4.10.188 (C-1): four-end shared REST vectors (C#/TS/Dart/ArkTS) — IR rest metadata execution (route/query/body/wrapper/prefix/subDomain/fail-loud) + prefix drift comparator. Byte-identical copies: tkwf-tsclient/test-fixtures/rest/rest-vectors.json, tkwf-dart-client/fixtures/rest-vectors.json, tkwf-arkts-client/fixtures/rest-vectors.json, _TKWF/_Tests/Domain.ApiClient.SG.Tests/Fixtures/rest-vectors.json.",
   "operations": {
     "users": {
       "method": "GET",
@@ -54,12 +54,22 @@
       ]
     },
     "wrapped": {
-      "method": "GET",
+      "method": "POST",
       "route": "/wrapped",
       "moduleKey": "",
       "moduleDefaultPrefix": "",
       "bindings": [
-        { "name": "request", "source": "Body", "wireName": "request", "isBodyWrapper": true }
+        { "name": "left", "source": "Body", "wireName": "Left", "isBodyWrapper": true },
+        { "name": "right", "source": "Body", "wireName": "Right", "isBodyWrapper": true }
+      ]
+    },
+    "wrappedOnGet": {
+      "method": "GET",
+      "route": "/wrapped-get",
+      "moduleKey": "",
+      "moduleDefaultPrefix": "",
+      "bindings": [
+        { "name": "left", "source": "Body", "wireName": "Left", "isBodyWrapper": true }
       ]
     },
     "multiBody": {
@@ -69,6 +79,16 @@
       "moduleDefaultPrefix": "",
       "bindings": [
         { "name": "a", "source": "Body", "wireName": "a", "isBodyWrapper": false },
+        { "name": "b", "source": "Body", "wireName": "b", "isBodyWrapper": false }
+      ]
+    },
+    "mixedBody": {
+      "method": "POST",
+      "route": "/mixed",
+      "moduleKey": "",
+      "moduleDefaultPrefix": "",
+      "bindings": [
+        { "name": "a", "source": "Body", "wireName": "A", "isBodyWrapper": true },
         { "name": "b", "source": "Body", "wireName": "b", "isBodyWrapper": false }
       ]
     },
@@ -88,6 +108,20 @@
       "route": "/store-info/list-stores",
       "moduleKey": "StoreInfo",
       "moduleDefaultPrefix": "store",
+      "bindings": []
+    },
+    "extOp": {
+      "method": "GET",
+      "route": "/ext/op",
+      "moduleKey": "Ext",
+      "moduleDefaultPrefix": "ext",
+      "bindings": []
+    },
+    "ghostModuleOp": {
+      "method": "GET",
+      "route": "/ghost/op",
+      "moduleKey": "Ghost",
+      "moduleDefaultPrefix": "g",
       "bindings": []
     },
     "routeVariants": {
@@ -150,7 +184,8 @@
       "moduleKey": "M",
       "moduleDefaultPrefix": "def",
       "bindings": [
-        { "name": "id", "source": "Route", "wireName": "id", "isBodyWrapper": false }
+        { "name": "id", "source": "Route", "wireName": "id", "isBodyWrapper": false },
+        { "name": "flag", "source": "Query", "wireName": "flag", "isBodyWrapper": false }
       ]
     },
     "moduleOpNoDefault": {
@@ -207,7 +242,7 @@
   },
   "cases": [
     {
-      "name": "route + query + None ignored (wireName lookup + encodeURIComponent)",
+      "name": "route + query + None ignored (wireName lookup + percent-encoding)",
       "field": "getItem",
       "type": "query",
       "variables": { "id": 42, "q": "a b&c", "ignored": "x" },
@@ -277,7 +312,7 @@
       "expectContentType": null
     },
     {
-      "name": "query declaration order + null skip + number/bool stringify",
+      "name": "query declaration order + null skip + number/bool lower-case stringify",
       "field": "queryEdge",
       "type": "query",
       "variables": { "a": "x y", "b": null, "c": 5, "d": true },
@@ -292,6 +327,16 @@
       "type": "query",
       "variables": { "a": { "x": 1 } },
       "expectError": "INVALID_ARGUMENT"
+    },
+    {
+      "name": "bool route/query value uses lower-case true/false",
+      "field": "moduleOp",
+      "type": "query",
+      "variables": { "id": true, "flag": false },
+      "expectUrl": "/api/def/things/true?flag=false",
+      "expectMethod": "GET",
+      "expectBody": null,
+      "expectContentType": null
     },
     {
       "name": "body single DTO on POST",
@@ -314,7 +359,7 @@
       "expectContentType": null
     },
     {
-      "name": "GET with non-empty Body fails loud (fetch forbids GET body)",
+      "name": "GET with non-empty Body fails loud",
       "field": "bodyGet",
       "type": "query",
       "variables": { "payload": { "a": 1 } },
@@ -330,20 +375,58 @@
       "expectContentType": null
     },
     {
-      "name": "multiple Body bindings fail loud",
+      "name": "multiple non-wrapper Body bindings fail loud",
       "field": "multiBody",
       "type": "mutation",
       "variables": { "a": 1, "b": 2 },
       "expectError": "INVALID_ARGUMENT"
     },
     {
-      "name": "IsBodyWrapper=true fails loud (GraphQL-only)",
+      "name": "mixed wrapper/non-wrapper Body bindings fail loud",
+      "field": "mixedBody",
+      "type": "mutation",
+      "variables": { "a": 1, "b": 2 },
+      "expectError": "INVALID_ARGUMENT"
+    },
+    {
+      "name": "wrapper body on POST: wireName keys in binding order with explicit null for missing",
       "field": "wrapped",
+      "type": "mutation",
+      "variables": { "left": { "x": 1, "name": "n" } },
+      "expectUrl": "/api/wrapped",
+      "expectMethod": "POST",
+      "expectBody": "{\"Left\":{\"x\":1,\"name\":\"n\"},\"Right\":null}",
+      "expectContentType": "application/json"
+    },
+    {
+      "name": "wrapper body on POST with both values",
+      "field": "wrapped",
+      "type": "mutation",
+      "variables": { "left": 1, "right": { "ok": true } },
+      "expectUrl": "/api/wrapped",
+      "expectMethod": "POST",
+      "expectBody": "{\"Left\":1,\"Right\":{\"ok\":true}}",
+      "expectContentType": "application/json"
+    },
+    {
+      "name": "wrapper body on GET fails loud",
+      "field": "wrappedOnGet",
       "type": "query",
+      "variables": { "left": 1 },
       "expectError": "INVALID_ARGUMENT"
     },
     {
       "name": "moduleDefaultPrefix applied (items/default)",
+      "field": "getItem",
+      "type": "query",
+      "variables": { "id": 1 },
+      "expectUrl": "/api/items/items/1",
+      "expectMethod": "GET",
+      "expectBody": null,
+      "expectContentType": null
+    },
+    {
+      "name": "listStores module prefix applied",
       "field": "listStores",
       "type": "query",
       "expectUrl": "/api/store/store-info/list-stores",
@@ -382,7 +465,17 @@
       "expectContentType": null
     },
     {
-      "name": "v4.10.185: subDomainRoutePrefix overrides subDomain after module prefix",
+      "name": "custom pathPrefix option",
+      "field": "users",
+      "type": "query",
+      "pathPrefix": "/v2",
+      "expectUrl": "/v2/users",
+      "expectMethod": "GET",
+      "expectBody": null,
+      "expectContentType": null
+    },
+    {
+      "name": "subDomainRoutePrefix overrides subDomain after module prefix",
       "field": "subDomainOp",
       "type": "query",
       "expectUrl": "/api/sub/t/sub",
@@ -391,7 +484,7 @@
       "expectContentType": null
     },
     {
-      "name": "v4.10.185: subDomain only inserts nested segment (no module prefix)",
+      "name": "subDomain only inserts nested segment (no module prefix)",
       "field": "subDomainOnlyOp",
       "type": "query",
       "expectUrl": "/api/StoreInfo/store-info/list",
@@ -400,7 +493,7 @@
       "expectContentType": null
     },
     {
-      "name": "v4.10.185: empty subDomain ignores subDomainRoutePrefix (hasSubDomain guard)",
+      "name": "empty subDomain ignores subDomainRoutePrefix",
       "field": "subDomainEmptyOp",
       "type": "query",
       "expectUrl": "/api/store-info/list",
@@ -409,7 +502,7 @@
       "expectContentType": null
     },
     {
-      "name": "v4.10.185: leading/trailing slashes on subDomainRoutePrefix are trimmed",
+      "name": "leading/trailing slashes on subDomainRoutePrefix are trimmed",
       "field": "subDomainSlashOp",
       "type": "query",
       "expectUrl": "/api/store/store-info/list",
@@ -418,7 +511,7 @@
       "expectContentType": null
     },
     {
-      "name": "v4.10.185: module prefix override still stacks before subDomain",
+      "name": "module prefix override still stacks before subDomain",
       "field": "subDomainOp",
       "type": "query",
       "restModulePrefixes": { "Sub": "custom" },
@@ -449,7 +542,7 @@
       "expectContentType": null
     },
     {
-      "name": "selection is ignored on meta path (no ?fields projection)",
+      "name": "selection is ignored on meta path (no fields projection)",
       "field": "selOp",
       "type": "query",
       "variables": { "page": 2 },
@@ -465,5 +558,85 @@
       "type": "query",
       "expectError": "INVALID_ARGUMENT"
     }
-  ]
+  ],
+  "prefixDiagnostics": {
+    "manifest": {
+      "restBasePath": "api",
+      "extensionRestBasePath": "api",
+      "modules": { "Ext": "ext", "Items": "items", "StoreInfo": "store" }
+    },
+    "cases": [
+      {
+        "name": "no drift (default + module prefix from metadata default)",
+        "pathPrefix": "/api",
+        "restModulePrefixes": null,
+        "fields": ["getItem", "listStores", "users"],
+        "expectDrifts": []
+      },
+      {
+        "name": "basePath drift in default scope",
+        "pathPrefix": "/v2",
+        "restModulePrefixes": null,
+        "fields": ["users"],
+        "expectDrifts": [
+          { "kind": "basePath", "scope": "default", "moduleKey": null, "clientValue": "v2", "serverValue": "api" }
+        ]
+      },
+      {
+        "name": "module prefix override drift",
+        "pathPrefix": "api",
+        "restModulePrefixes": { "StoreInfo": "merchant" },
+        "fields": ["listStores"],
+        "expectDrifts": [
+          { "kind": "modulePrefix", "scope": null, "moduleKey": "StoreInfo", "clientValue": "merchant", "serverValue": "store" }
+        ]
+      },
+      {
+        "name": "empty override clears client prefix but server keeps configured prefix",
+        "pathPrefix": "api",
+        "restModulePrefixes": { "StoreInfo": "" },
+        "fields": ["listStores"],
+        "expectDrifts": [
+          { "kind": "modulePrefix", "scope": null, "moduleKey": "StoreInfo", "clientValue": "", "serverValue": "store" }
+        ]
+      },
+      {
+        "name": "server missing module key reports null server value",
+        "pathPrefix": "api",
+        "restModulePrefixes": null,
+        "fields": ["ghostModuleOp"],
+        "expectDrifts": [
+          { "kind": "modulePrefix", "scope": null, "moduleKey": "Ghost", "clientValue": "g", "serverValue": null }
+        ]
+      },
+      {
+        "name": "extension scope basePath drift uses extensionRestBasePath",
+        "pathPrefix": "/api",
+        "restModulePrefixes": { "Ext": "ext" },
+        "fields": ["extOp"],
+        "expectDrifts": []
+      },
+      {
+        "name": "extension scope pathPrefix mismatch reported with extension scope",
+        "pathPrefix": "/extapi",
+        "restModulePrefixes": { "Ext": "ext" },
+        "fields": ["extOp"],
+        "expectDrifts": [
+          { "kind": "basePath", "scope": "extension", "moduleKey": null, "clientValue": "extapi", "serverValue": "api" }
+        ]
+      },
+      {
+        "name": "both scopes drifting with multiple modules sorted deterministically",
+        "pathPrefix": "/v2",
+        "restModulePrefixes": { "StoreInfo": "merchant", "Items": "it" },
+        "fields": ["getItem", "listStores", "users"],
+        "expectDrifts": [
+          { "kind": "basePath", "scope": "default", "moduleKey": null, "clientValue": "v2", "serverValue": "api" },
+          { "kind": "basePath", "scope": "extension", "moduleKey": null, "clientValue": "v2", "serverValue": "api" },
+          { "kind": "modulePrefix", "scope": null, "moduleKey": "Items", "clientValue": "it", "serverValue": "items" },
+          { "kind": "modulePrefix", "scope": null, "moduleKey": "StoreInfo", "clientValue": "merchant", "serverValue": "store" }
+        ]
+      }
+    ]
+  }
 }

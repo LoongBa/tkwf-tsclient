@@ -123,6 +123,24 @@ export interface TransportOptions {
   tenantIdProvider?: () => number | string | null | undefined;
 }
 
+/**
+ * v4.10.188 (C-1 / R1 M-4): capability marker — transport returns the raw operation result
+ * (REST flat DTO) instead of a GraphQL `{ [field]: value }` envelope. `ServiceProxy` checks
+ * this marker and returns the result as-is (no field-name heuristic); custom transports may
+ * declare `rawResult: true` to opt into the same contract.
+ */
+export interface TkwfRawResultTransport {
+  readonly rawResult: true;
+}
+
+export function isRawResultTransport(transport: unknown): transport is TkwfRawResultTransport {
+  return (
+    transport !== null &&
+    typeof transport === "object" &&
+    (transport as { rawResult?: unknown }).rawResult === true
+  );
+}
+
 export interface Transport {
   execute<T>(operation: {
     field: string;

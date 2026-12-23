@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { RestTransport, type RestTransportOptions, type TkwfRestOperationMeta } from "./rest-transport";
+import { RestTransport, diffRestRouting, type RestTransportOptions, type TkwfRestOperationMeta } from "./rest-transport";
 
 interface RestVectorCase {
   name: string;
@@ -11,6 +11,7 @@ interface RestVectorCase {
   selection?: string;
   restModulePrefixes?: Record<string, string>;
   restUrlMap?: Record<string, string>;
+  pathPrefix?: string;
   expectUrl?: string;
   expectMethod?: string;
   expectBody?: string | null;
@@ -18,9 +19,22 @@ interface RestVectorCase {
   expectError?: string;
 }
 
+interface RestPrefixDiagnosticCase {
+  name: string;
+  pathPrefix?: string;
+  restModulePrefixes?: Record<string, string> | null;
+  fields: string[];
+  expectDrifts: Array<{
+    kind: string; scope: string | null; moduleKey: string | null;
+    clientValue: string; serverValue: string | null;
+  }>;
+}
+
 interface RestFixture {
+  fixtureVersion: number;
   operations: Record<string, TkwfRestOperationMeta>;
   cases: RestVectorCase[];
+  prefixDiagnostics: { manifest: Record<string, unknown>; cases: RestPrefixDiagnosticCase[] };
 }
 
 const REST_FIXTURE = JSON.parse(
@@ -32,6 +46,7 @@ function restTransport(options: RestTransportOptions = {}): RestTransport {
   return new RestTransport({
     url: "http://localhost:5000",
     restOperations: REST_FIXTURE.operations,
+    restPrefixDiagnostics: "off",
     ...options,
   });
 }
@@ -142,6 +157,7 @@ describe("RestTransport", () => {
           url: "http://localhost:5000",
           ...(vector.restModulePrefixes ? { restModulePrefixes: vector.restModulePrefixes } : {}),
           ...(vector.restUrlMap ? { urlMap: vector.restUrlMap } : {}),
+          ...(vector.pathPrefix !== undefined ? { pathPrefix: vector.pathPrefix } : {}),
         });
         const operation = {
           field: vector.field,
@@ -181,17 +197,6 @@ describe("RestTransport", () => {
         field: "getMyCoupons",
         type: "query",
         variables: { page: 1, request: { status: "open" } },
-      })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
-      expect(fetchMock).not.toHaveBeenCalled();
-    });
-
-    it("IsBodyWrapper binding rejects INVALID_ARGUMENT before fetch", async () => {
-      const fetchMock = mockFetch({ ok: true });
-      const transport = restTransport({ url: "http://localhost:5000" });
-      await expect(transport.execute({
-        field: "wrapped",
-        type: "query",
-        variables: { request: { a: 1 } },
       })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
       expect(fetchMock).not.toHaveBeenCalled();
     });
@@ -257,6 +262,7 @@ describe("RestTransport", () => {
       const fetchMock = mockFetch({ ok: true });
       const transport = new RestTransport({
         url: "http://localhost:5000",
+        restPrefixDiagnostics: "off",
         restOperations: {
           safeQuery: {
             method: "GET",
@@ -481,8 +487,7 @@ describe("RestTransport", () => {
       const result = await transport.uploadFile<{ url: string }>(
         "upload",
         file,
-        "file",
-        { userId: "42" },
+        { fieldName: "file", extraFields: { userId: "42" } },
       );
 
       expect(result.url).toBe("https://cdn.example.com/file.pdf");
@@ -490,6 +495,7 @@ describe("RestTransport", () => {
       expect(call[0]).toBe("http://localhost:5000/api/upload");
       expect(call[1]?.method).toBe("POST");
       expect(call[1]?.body).toBeInstanceOf(FormData);
+      expect((call[1] as RequestInit).credentials).toBe("include");
     });
   });
 
@@ -632,6 +638,7 @@ describe("RestTransport", () => {
       vi.mocked(fetch).mockResolvedValueOnce({
         ok: true,
         status: 200,
+        text: () => Promise.resolve(JSON.stringify({ url: "x" })),
         json: () => Promise.resolve({ url: "x" }),
         headers,
       } as Response);
@@ -850,11 +857,7 @@ describe("RestTransport", () => {
       await transport.uploadFile(
         "merchant/upload",
         new Blob(["x"], { type: "text/plain" }),
-        "file",
-        undefined,
-        undefined,
-        undefined,
-        "tk-bearer",
+        { fieldName: "file", bearerToken: "tk-bearer" },
       );
 
       const headers = (fetchMock.mock.calls[0][1] as Record<string, unknown>).headers as Record<string, string>;
@@ -1109,6 +1112,186 @@ describe("RestTransport", () => {
       await expect(transport.execute({
         field: "users", type: "query", timeoutMs: 20,
       })).rejects.toMatchObject({ code: "TIMEOUT" });
+    });
+  });
+
+  describe("v4.10.188 C-1: fixtureVersion + prefix diagnostics + upload CallOptions", () => {
+    it("shared REST fixture is fixtureVersion 2", () => {
+      expect(REST_FIXTURE.fixtureVersion).toBe(2);
+      expect(REST_FIXTURE.cases.length).toBeGreaterThan(30);
+    });
+
+    for (const vector of REST_FIXTURE.prefixDiagnostics.cases) {
+      it("prefixDiagnostics: " + vector.name, () => {
+        const subset: Record<string, TkwfRestOperationMeta> = {};
+        for (const field of vector.fields) subset[field] = REST_FIXTURE.operations[field];
+        const drifts = diffRestRouting(
+          REST_FIXTURE.prefixDiagnostics.manifest as never,
+          vector.pathPrefix,
+          vector.restModulePrefixes ?? undefined,
+          subset,
+        );
+        expect(drifts).toEqual(vector.expectDrifts);
+      });
+    }
+
+    it("manifest no-drift: first meta call fetches manifest once and continues", async () => {
+      const manifest = REST_FIXTURE.prefixDiagnostics.manifest;
+      vi.mocked(fetch)
+        .mockResolvedValueOnce({
+          ok: true, status: 200,
+          json: () => Promise.resolve(manifest),
+          text: () => Promise.resolve(JSON.stringify(manifest)),
+          headers: new Headers(),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true, status: 200,
+          json: () => Promise.resolve({ ok: true }),
+          text: () => Promise.resolve(JSON.stringify({ ok: true })),
+          headers: new Headers(),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true, status: 200,
+          json: () => Promise.resolve({ ok: true }),
+          text: () => Promise.resolve(JSON.stringify({ ok: true })),
+          headers: new Headers(),
+        } as Response);
+      const transport = new RestTransport({
+        url: "http://localhost:5000",
+        restOperations: REST_FIXTURE.operations,
+        restModulePrefixes: { StoreInfo: "store" },
+      });
+      await transport.execute({ field: "listStores", type: "query" });
+      await transport.execute({ field: "listStores", type: "query" });
+      const fetchMock = vi.mocked(fetch);
+      expect(fetchMock.mock.calls[0][0]).toBe("http://localhost:5000/_tk/rest-routing");
+      expect((fetchMock.mock.calls[0][1] as RequestInit).credentials).toBe("same-origin");
+      expect(fetchMock).toHaveBeenCalledTimes(3); // 1 manifest + 2 business
+    });
+
+    it("warn drift logs + callback and still sends business request", async () => {
+      const manifest = REST_FIXTURE.prefixDiagnostics.manifest;
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.mocked(fetch)
+        .mockResolvedValueOnce({
+          ok: true, status: 200,
+          json: () => Promise.resolve(manifest),
+          text: () => Promise.resolve(JSON.stringify(manifest)),
+          headers: new Headers(),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true, status: 200,
+          json: () => Promise.resolve({ ok: true }),
+          text: () => Promise.resolve(JSON.stringify({ ok: true })),
+          headers: new Headers(),
+        } as Response);
+      const seen: Array<{ kind: string; moduleKey: string | null }> = [];
+      const transport = new RestTransport({
+        url: "http://localhost:5000",
+        restOperations: REST_FIXTURE.operations,
+        restModulePrefixes: { StoreInfo: "merchant" },
+        onRestPrefixDrift: (drifts) => { for (const d of drifts) seen.push({ kind: d.kind, moduleKey: d.moduleKey }); },
+      });
+      await transport.execute({ field: "listStores", type: "query" });
+      expect(warnSpy).toHaveBeenCalled();
+      expect(seen).toEqual([{ kind: "modulePrefix", moduleKey: "StoreInfo" }]);
+      expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2);
+    });
+
+    it("strict drift throws INVALID_ARGUMENT before business request", async () => {
+      const manifest = REST_FIXTURE.prefixDiagnostics.manifest;
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true, status: 200,
+        json: () => Promise.resolve(manifest),
+        text: () => Promise.resolve(JSON.stringify(manifest)),
+        headers: new Headers(),
+      } as Response);
+      const transport = new RestTransport({
+        url: "http://localhost:5000",
+        restOperations: REST_FIXTURE.operations,
+        pathPrefix: "/v2",
+        restPrefixDiagnostics: "strict",
+      });
+      await expect(transport.execute({ field: "users", type: "query" }))
+        .rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1); // manifest only
+    });
+
+    it("manifest unavailable: warn fails open silently, strict throws", async () => {
+      const unavailableWarn = new RestTransport({
+        url: "http://localhost:5000",
+        restOperations: REST_FIXTURE.operations,
+        restPrefixDiagnostics: "warn",
+      });
+      vi.mocked(fetch)
+        .mockResolvedValueOnce({ ok: false, status: 404, json: () => Promise.resolve({}), text: () => Promise.resolve(""), headers: new Headers() } as Response)
+        .mockResolvedValueOnce({ ok: true, status: 200, json: () => Promise.resolve({ ok: true }), text: () => Promise.resolve('{"ok":true}'), headers: new Headers() } as Response);
+      await expect(unavailableWarn.execute({ field: "users", type: "query" })).resolves.toEqual({ ok: true });
+
+      const unavailableStrict = new RestTransport({
+        url: "http://localhost:5000",
+        restOperations: REST_FIXTURE.operations,
+        restPrefixDiagnostics: "strict",
+      });
+      vi.mocked(fetch).mockReset();
+      vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 404, json: () => Promise.resolve({}), text: () => Promise.resolve(""), headers: new Headers() } as Response);
+      await expect(unavailableStrict.execute({ field: "users", type: "query" }))
+        .rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    });
+
+    it("uploadFile unified CallOptions: timeout/cancel/tenant/sign flow through BaseHttpTransport", async () => {
+      vi.mocked(fetch).mockReset();
+      const fetchMock = mockFetch({ uploaded: true });
+      const transport = restTransport({
+        url: "http://localhost:5000",
+        tenantId: "host-tenant",
+        signHandler: ({ headers }) => ({ "X-Sign": (headers["X-Tenant-Id"] ?? "") + "|ok" }),
+      });
+      const result = await transport.uploadFile<{ uploaded: boolean }>(
+        "merchant/upload",
+        new Blob(["x"]),
+        {
+          fieldName: "file",
+          extraFields: { a: "1" },
+          callOptions: { timeoutMs: 5000, tenantId: "call-tenant", idempotencyKey: "idem-1" },
+        },
+      );
+      expect(result).toEqual({ uploaded: true });
+      const init = fetchMock.mock.calls[0][1] as RequestInit;
+      const headers = init.headers as Record<string, string>;
+      expect(headers["X-Tenant-Id"]).toBe("call-tenant");
+      expect(headers["X-Sign"]).toBe("call-tenant|ok");
+      expect(init.credentials).toBe("include");
+      expect(init.body).toBeInstanceOf(FormData);
+
+      const ac = new AbortController();
+      ac.abort();
+      vi.mocked(fetch).mockClear();
+      await expect(transport.uploadFile("merchant/upload", new Blob(["x"]), { callOptions: { signal: ac.signal } }))
+        .rejects.toMatchObject({ code: "CANCELLED" });
+      expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+    });
+
+    it("uploadFile timeoutMs aborts in-flight upload with TIMEOUT", async () => {
+      vi.mocked(fetch).mockReset();
+      vi.mocked(fetch).mockImplementationOnce((_url: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          const abort = () => reject(new DOMException("aborted", "AbortError"));
+          if (signal?.aborted) abort();
+          else signal?.addEventListener("abort", abort, { once: true });
+        }) as Promise<Response>);
+      const transport = restTransport({ url: "http://localhost:5000" });
+      await expect(
+        transport.uploadFile("merchant/upload", new Blob(["x"]), { callOptions: { timeoutMs: 20 } }),
+      ).rejects.toMatchObject({ code: "TIMEOUT" });
+    });
+
+    it("execute keeps credentials same-origin by default", async () => {
+      const fetchMock = mockFetch({ ok: true });
+      const transport = restTransport({ url: "http://localhost:5000" });
+      await transport.execute({ field: "ping", type: "query" });
+      expect((fetchMock.mock.calls[0][1] as RequestInit).credentials).toBe("same-origin");
     });
   });
 });

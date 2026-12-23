@@ -332,6 +332,7 @@ describe("DomainHostClient V1.0.12 externalLoginTransport（外部 IdP 登录通
         },
       },
       restModulePrefixes: { StoreInfo: "merchant" },
+      restPrefixDiagnostics: "off",
     });
     const res = await host.GetGuest().query("listStores");
     expect(res).toEqual({ stores: [] });

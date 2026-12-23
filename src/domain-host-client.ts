@@ -41,6 +41,12 @@ export interface DomainHostClientOptions {
    * 透传到 `RestTransport.restModulePrefixes`。仅当 transportType="rest" 生效。
    */
   restModulePrefixes?: Readonly<Record<string, string>>;
+  /** v4.10.188 (C-1b): REST 前缀漂移诊断模式（默认 "warn"）。透传到 RestTransport。 */
+  restPrefixDiagnostics?: import("./rest-transport").TkwfRestPrefixDiagnosticsMode;
+  /** v4.10.188 (C-1b): manifest 路径（默认 "/_tk/rest-routing"）。 */
+  restPrefixManifestPath?: string;
+  /** v4.10.188 (C-1b): 漂移回调（warn 模式）。 */
+  onRestPrefixDrift?: (drifts: import("./rest-transport").TkwfRestPrefixDrift[]) => void;
   /**
    * Storage implementation for session key persistence.
    *
@@ -134,6 +140,9 @@ export class DomainHostClient {
   private restUrlMap?: Record<string, string>;
   private restOperations?: Readonly<Record<string, TkwfRestOperationMeta>>;
   private restModulePrefixes?: Readonly<Record<string, string>>;
+  private restPrefixDiagnostics?: import("./rest-transport").TkwfRestPrefixDiagnosticsMode;
+  private restPrefixManifestPath?: string;
+  private onRestPrefixDrift?: (drifts: import("./rest-transport").TkwfRestPrefixDrift[]) => void;
   private storage?: Storage;
   private retry?: DomainHostClientOptions["retry"];
   private selectionMap?: Record<string, string>;
@@ -181,6 +190,9 @@ export class DomainHostClient {
     this.restUrlMap = options?.restUrlMap;
     this.restOperations = options?.restOperations;
     this.restModulePrefixes = options?.restModulePrefixes;
+    this.restPrefixDiagnostics = options?.restPrefixDiagnostics;
+    this.restPrefixManifestPath = options?.restPrefixManifestPath;
+    this.onRestPrefixDrift = options?.onRestPrefixDrift;
     this.storage = options?.storage;
     this.authRequiredHandler = options?.onAuthRequired;
     this.authFailedHandler = options?.onAuthFailed;
@@ -408,6 +420,9 @@ export class DomainHostClient {
         urlMap: this.restUrlMap,
         restOperations: this.restOperations,
         restModulePrefixes: this.restModulePrefixes,
+        ...(this.restPrefixDiagnostics !== undefined ? { restPrefixDiagnostics: this.restPrefixDiagnostics } : {}),
+        ...(this.restPrefixManifestPath !== undefined ? { restPrefixManifestPath: this.restPrefixManifestPath } : {}),
+        ...(this.onRestPrefixDrift !== undefined ? { onRestPrefixDrift: this.onRestPrefixDrift } : {}),
       });
     } else {
       this.cachedTransport = new GraphQLTransport(opts);

@@ -2,14 +2,20 @@ export { DomainClientError, toErrorCode } from "./domain-client-error";
 export type { ErrorCode } from "./domain-client-error";
 
 export { GraphQLTransport } from "./transport";
-export { RestTransport } from "./rest-transport";
+export { RestTransport, diffRestRouting } from "./rest-transport";
 export type {
   RestTransportOptions,
   TkwfRestMethod,
   TkwfRestBindingSource,
   TkwfRestBinding,
   TkwfRestOperationMeta,
+  TkwfRestPrefixDiagnosticsMode,
+  TkwfRestPrefixDrift,
+  TkwfRestRoutingManifest,
+  TkwfUploadOptions,
 } from "./rest-transport";
+export { isRawResultTransport } from "./transport";
+export type { TkwfRawResultTransport } from "./transport";
 export type {
   Transport,
   TransportOptions,

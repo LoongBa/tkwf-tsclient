@@ -1,4 +1,4 @@
-import { logicalCallOptions, type Transport, type TkwfCallOptions } from "./transport";
+import { isRawResultTransport, logicalCallOptions, type Transport, type TkwfCallOptions } from "./transport";
 import { ChainablePromise } from "./chainable";
 import { DomainClientError } from "./domain-client-error";
 
@@ -156,6 +156,12 @@ export class ServiceProxy {
                     ...logicalCallOptions(options),
                   })
                   .then((result) => {
+                    // v4.10.188 (C-1 / R1 M-4): raw-result transport (REST flat DTO) returns the result as-is;
+                    // GraphQL envelope transports unwrap `result[field]` (defensive fallback for custom transports).
+                    if (isRawResultTransport(this.transport)) {
+                      resolve(result);
+                      return;
+                    }
                     // 解包 GraphQL `data` 字段键：execute() 返回 { [field]: 数据 }
                     // （GraphQL 标准 data 对象。GraphQLTransport.parseResponse 返回 json.data）。
                     // 消费端类型（生成代码 ChainablePromise<T>）声明为裸结果，此处还原为 T。

@@ -67,6 +67,7 @@ describe("S2a runtime fixes (v4.10.169 / ADR152)", () => {
       }, 401);
       const transport = new RestTransport({
         url: "http://localhost",
+        restPrefixDiagnostics: "off",
         retry: { maxAttempts: 1, baseDelaySeconds: 0, maxDelaySeconds: 0, jitter: false, retryOn: [] },
         restOperations: { x: { method: "GET", route: "/x", moduleKey: "", moduleDefaultPrefix: "", bindings: [] } },
       });
@@ -297,6 +298,7 @@ describe("S2a runtime fixes (v4.10.169 / ADR152)", () => {
       const fetchMock = vi.mocked(fetch);
       const t = new RestTransport({
         url: "http://localhost",
+        restPrefixDiagnostics: "off",
         tenantId: "99",
         restOperations: { ping: { method: "GET", route: "/ping", moduleKey: "", moduleDefaultPrefix: "", bindings: [] } },
       });
