@@ -1,6 +1,6 @@
 {
   "name": "@tkwf/tsclient",
-  "version": "1.11.0",
+  "version": "1.11.1",
   "author": "LoongBa",
   "license": "MIT",
   "description": "TypeScript Domain client SDK for TKWF — GraphQL / REST transport, RPC proxy, session management",
@@ -42,8 +42,9 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "test": "vitest run",
+    "verify:dist": "node scripts/verify-dist.mjs",
     "gen:error-codes": "npm run build && node dist/cli/tkwf-contract.js error-codes --error-codes contracts/error-codes.json --out src/generated/error-codes.ts",
-    "prepublishOnly": "npm test && npm run build"
+    "prepublishOnly": "npm test && npm run build && npm run verify:dist"
   },
   "engines": {
     "node": ">=20.0.0"

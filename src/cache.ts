@@ -10,7 +10,7 @@
 //   TanStack 无会话维度（key 由应用层管），tsclient 必须纳入以隔离不同登录会话数据。
 // - 单一重试归属：transport 层已有重试（retryOn 错误码），缓存层显式 retry:false。
 
-import type { Transport, TkwfCallOptions } from "./transport";
+import type { Transport, TkwfCallOptions } from "./transport.js";
 
 /** v4.10.173: logical runtime call options honored by RpcCache (selection/variableTypes stay top-level single source). */
 export type RpcCallOptions = Pick<

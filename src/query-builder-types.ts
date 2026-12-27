@@ -2,8 +2,8 @@
 // 本文件定义 SDK 基础类型，不依赖 codegen 产物。
 // 字段代理接口（如 MerchantUserInfoFields）由 codegen 生成在 domain-client.g.ts 中。
 
-import { DomainClientError } from "./domain-client-error";
-import { GRAPHQL_DECIMAL_LITERAL_PATTERN } from "./decimal-pattern";
+import { DomainClientError } from "./domain-client-error.js";
+import { GRAPHQL_DECIMAL_LITERAL_PATTERN } from "./decimal-pattern.js";
 
 // v4.10.212 (C-61 / N-3)：构造期校验单源——共享模块内定义，避免 CLI 依赖链。
 export const GRAPHQL_ENUM_NAME_PATTERN = /^[_A-Za-z][_0-9A-Za-z]*$/;

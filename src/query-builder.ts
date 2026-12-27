@@ -1,15 +1,15 @@
 // V4.9.20: QueryBuilder 基类 + 谓词编译实现。
 // codegen 为每个 Entity 生成继承 QueryBuilderBase 的子类（如 MerchantUserInfoQueryBuilder）。
 
-import { DomainClientError } from "./domain-client-error";
-import type { Transport, TkwfCallOptions } from "./transport";
-import { PagedResponse, AggregateResponse, AggregateFieldsBuilder, GroupBuilder, GraphQLRawLiteral, ENUM_META_TYPE, GRAPHQL_ENUM_NAME_PATTERN } from "./query-builder-types";
-import type { PredicateNode, SortNode, StringFieldOperators, NumberFieldOperators, DecimalFieldOperators, DateFieldOperators, BooleanFieldOperators, EnumFieldOperators } from "./query-builder-types";
-import { GRAPHQL_DECIMAL_LITERAL_PATTERN } from "./decimal-pattern";
-import { DEFAULT_SCALAR_WIRES } from "./codegen/scalar-registry";
+import { DomainClientError } from "./domain-client-error.js";
+import type { Transport, TkwfCallOptions } from "./transport.js";
+import { PagedResponse, AggregateResponse, AggregateFieldsBuilder, GroupBuilder, GraphQLRawLiteral, ENUM_META_TYPE, GRAPHQL_ENUM_NAME_PATTERN } from "./query-builder-types.js";
+import type { PredicateNode, SortNode, StringFieldOperators, NumberFieldOperators, DecimalFieldOperators, DateFieldOperators, BooleanFieldOperators, EnumFieldOperators } from "./query-builder-types.js";
+import { GRAPHQL_DECIMAL_LITERAL_PATTERN } from "./decimal-pattern.js";
+import { DEFAULT_SCALAR_WIRES } from "./codegen/scalar-registry.js";
 
 export { ENUM_META_TYPE };
-export { GRAPHQL_DECIMAL_LITERAL_PATTERN } from "./decimal-pattern";
+export { GRAPHQL_DECIMAL_LITERAL_PATTERN } from "./decimal-pattern.js";
 
 // ── 操作符工厂（v1.0.5 从 codegen 产物迁移至 SDK） ──
 

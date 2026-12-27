@@ -1,4 +1,4 @@
-import { DomainClientError } from "./domain-client-error";
+import { DomainClientError } from "./domain-client-error.js";
 
 export interface CallbackOptions {
   quiet?: boolean;

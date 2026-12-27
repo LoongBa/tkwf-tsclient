@@ -1,5 +1,5 @@
-import { DomainClientUser, type PingResult } from "./domain-client-user";
-import { DomainClientError, type ErrorCode } from "./domain-client-error";
+import { DomainClientUser, type PingResult } from "./domain-client-user.js";
+import { DomainClientError, type ErrorCode } from "./domain-client-error.js";
 import {
   GraphQLTransport,
   type Transport,
@@ -7,9 +7,9 @@ import {
   type RequestContext,
   type ResponseContext,
   type TkwfCallOptions,
-} from "./transport";
-import { RestTransport, type TkwfRestOperationMeta } from "./rest-transport";
-import { TkwfEventBus, type EventHandler } from "./event";
+} from "./transport.js";
+import { RestTransport, type TkwfRestOperationMeta } from "./rest-transport.js";
+import { TkwfEventBus, type EventHandler } from "./event.js";
 
 export type GlobalErrorHandler = (error: DomainClientError) => void;
 export type PongHandler = (status: PingResult) => void;
@@ -42,13 +42,13 @@ export interface DomainHostClientOptions {
    */
   restModulePrefixes?: Readonly<Record<string, string>>;
   /** v4.10.188 (C-1b): REST 前缀漂移诊断模式（默认 "warn"）。透传到 RestTransport。 */
-  restPrefixDiagnostics?: import("./rest-transport").TkwfRestPrefixDiagnosticsMode;
+  restPrefixDiagnostics?: import("./rest-transport.js").TkwfRestPrefixDiagnosticsMode;
   /** v4.10.211 (ADR174): 逻辑前缀（仅漂移比较；app 相对路径，不含部署 PathBase；未设回退 restPathPrefix）。 */
   restDiagnosticPrefix?: string;
   /** v4.10.188 (C-1b): manifest 路径（默认 "/_tk/rest-routing"）。 */
   restPrefixManifestPath?: string;
   /** v4.10.188 (C-1b): 漂移回调（warn 模式）。 */
-  onRestPrefixDrift?: (drifts: import("./rest-transport").TkwfRestPrefixDrift[]) => void;
+  onRestPrefixDrift?: (drifts: import("./rest-transport.js").TkwfRestPrefixDrift[]) => void;
   /**
    * Storage implementation for session key persistence.
    *
@@ -142,10 +142,10 @@ export class DomainHostClient {
   private restUrlMap?: Record<string, string>;
   private restOperations?: Readonly<Record<string, TkwfRestOperationMeta>>;
   private restModulePrefixes?: Readonly<Record<string, string>>;
-  private restPrefixDiagnostics?: import("./rest-transport").TkwfRestPrefixDiagnosticsMode;
+  private restPrefixDiagnostics?: import("./rest-transport.js").TkwfRestPrefixDiagnosticsMode;
   private restDiagnosticPrefix?: string;
   private restPrefixManifestPath?: string;
-  private onRestPrefixDrift?: (drifts: import("./rest-transport").TkwfRestPrefixDrift[]) => void;
+  private onRestPrefixDrift?: (drifts: import("./rest-transport.js").TkwfRestPrefixDrift[]) => void;
   private storage?: Storage;
   private retry?: DomainHostClientOptions["retry"];
   private selectionMap?: Record<string, string>;
@@ -346,7 +346,7 @@ export class DomainHostClient {
     userName: string,
     password: string,
     callOptions?: TkwfCallOptions,
-  ): Promise<import("./domain-client-user").LoginPayload> {
+  ): Promise<import("./domain-client-user.js").LoginPayload> {
     return this.GetGuest().loginAs(userName, password, callOptions);
   }
 
@@ -358,7 +358,7 @@ export class DomainHostClient {
     userName: string,
     password: string,
     callOptions?: TkwfCallOptions,
-  ): Promise<import("./domain-client-user").RegisterResult> {
+  ): Promise<import("./domain-client-user.js").RegisterResult> {
     return this.GetGuest().registerSecure(userName, password, undefined, callOptions);
   }
 

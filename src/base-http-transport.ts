@@ -1,12 +1,12 @@
-import type { ErrorCode, DomainClientErrorMeta } from "./domain-client-error";
-import { DomainClientError, toErrorCode } from "./domain-client-error";
+import type { ErrorCode, DomainClientErrorMeta } from "./domain-client-error.js";
+import { DomainClientError, toErrorCode } from "./domain-client-error.js";
 import type {
   Transport,
   TransportOptions,
   RequestContext,
   ResponseContext,
-} from "./transport";
-import type { RpcEventData } from "./event";
+} from "./transport.js";
+import type { RpcEventData } from "./event.js";
 
 /**
  * Base class for HTTP-based transport implementations.
@@ -48,7 +48,7 @@ export abstract class BaseHttpTransport implements Transport {
     query: string,
     sessionKey?: string,
     bearerToken?: string,
-    options?: import("./transport").TkwfCallOptions,
+    options?: import("./transport.js").TkwfCallOptions,
   ): Promise<T>;
 
   /**

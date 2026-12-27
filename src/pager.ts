@@ -1,4 +1,4 @@
-import { QueryString } from "./query-string";
+import { QueryString } from "./query-string.js";
 
 export interface PagerOptions {
   /** Current page number (1-based) */

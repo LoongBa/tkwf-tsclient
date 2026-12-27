@@ -5,12 +5,12 @@ import {
   type ExternalLoginResult,
   type RedeemedTicketPayload,
   type TkwfCallOptions,
-} from "./transport";
-import { DomainClientError } from "./domain-client-error";
-import { ServiceProxy } from "./service-proxy";
-import type { ChainablePromise } from "./chainable";
-import { AuthCrypto, type AuthCryptoApi } from "./crypto";
-import { QueryBuilderBase, createQueryBuilder } from "./query-builder";
+} from "./transport.js";
+import { DomainClientError } from "./domain-client-error.js";
+import { ServiceProxy } from "./service-proxy.js";
+import type { ChainablePromise } from "./chainable.js";
+import { AuthCrypto, type AuthCryptoApi } from "./crypto.js";
+import { QueryBuilderBase, createQueryBuilder } from "./query-builder.js";
 
 export interface LoginPayload {
   success: boolean;

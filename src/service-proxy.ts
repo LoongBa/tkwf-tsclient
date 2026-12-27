@@ -1,6 +1,6 @@
-import { isRawResultTransport, logicalCallOptions, type Transport, type TkwfCallOptions } from "./transport";
-import { ChainablePromise } from "./chainable";
-import { DomainClientError } from "./domain-client-error";
+import { isRawResultTransport, logicalCallOptions, type Transport, type TkwfCallOptions } from "./transport.js";
+import { ChainablePromise } from "./chainable.js";
+import { DomainClientError } from "./domain-client-error.js";
 
 /**
  * @deprecated V1.0.11（G16 根治）：前缀启发式判定已被 `operationKinds` 权威映射取代。

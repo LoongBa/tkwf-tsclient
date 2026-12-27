@@ -22,5 +22,8 @@ jobs:
       - name: Build & type-check
         run: npm run build
 
+      - name: Verify dist ESM resolution (pure Node CLI + import smoke)
+        run: npm run verify:dist
+
       - name: Run tests
         run: npx vitest run

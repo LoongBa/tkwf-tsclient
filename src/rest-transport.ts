@@ -1,9 +1,9 @@
-import { DomainClientError } from "./domain-client-error";
-import { logicalCallOptions } from "./transport";
-import type { RequestContext, TransportOptions, ExternalLoginResult, RedeemedTicketPayload, TkwfCallOptions, TkwfRawResultTransport } from "./transport";
-import { BaseHttpTransport } from "./base-http-transport";
-import { parseRpcEventEnvelope, base64UrlDecode, type RpcEventData } from "./event";
-import { QueryString } from "./query-string";
+import { DomainClientError } from "./domain-client-error.js";
+import { logicalCallOptions } from "./transport.js";
+import type { RequestContext, TransportOptions, ExternalLoginResult, RedeemedTicketPayload, TkwfCallOptions, TkwfRawResultTransport } from "./transport.js";
+import { BaseHttpTransport } from "./base-http-transport.js";
+import { parseRpcEventEnvelope, base64UrlDecode, type RpcEventData } from "./event.js";
+import { QueryString } from "./query-string.js";
 
 /**
  * 默认外部 IdP 登录端点 path（V1.0.12）——对齐认证中心 AuthCenter RoutePrefix 默认 `/api/auth`
@@ -787,7 +787,7 @@ export class RestTransport extends BaseHttpTransport implements TkwfRawResultTra
     _query: string,
     _sessionKey?: string,
     _bearerToken?: string,
-    _options?: import("./transport").TkwfCallOptions,
+    _options?: import("./transport.js").TkwfCallOptions,
   ): Promise<T> {
     throw new DomainClientError(
       "QueryBuilder is GraphQL-only; REST transport does not support executeRawGraphQL.",

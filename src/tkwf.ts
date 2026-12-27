@@ -3,13 +3,13 @@ import {
   type DomainHostClientOptions,
   type GlobalErrorHandler as HostGlobalErrorHandler,
   type PongHandler,
-} from "./domain-host-client";
-import type { DomainClientUser } from "./domain-client-user";
+} from "./domain-host-client.js";
+import type { DomainClientUser } from "./domain-client-user.js";
 import type {
   SignHandler,
   RequestContext,
   ResponseContext,
-} from "./transport";
+} from "./transport.js";
 
 /**
  * V1.0.4: Tkwf 门面工厂配置。

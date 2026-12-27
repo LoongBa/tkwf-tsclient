@@ -1,9 +1,9 @@
-import type { DomainClientErrorMeta } from "./domain-client-error";
-import type { ErrorCode } from "./domain-client-error";
-import { DomainClientError, toErrorCode } from "./domain-client-error";
-import { BaseHttpTransport } from "./base-http-transport";
-import type { RpcEventData } from "./event";
-import { parseRpcEventEnvelope } from "./event";
+import type { DomainClientErrorMeta } from "./domain-client-error.js";
+import type { ErrorCode } from "./domain-client-error.js";
+import { DomainClientError, toErrorCode } from "./domain-client-error.js";
+import { BaseHttpTransport } from "./base-http-transport.js";
+import type { RpcEventData } from "./event.js";
+import { parseRpcEventEnvelope } from "./event.js";
 
 export interface RequestContext {
   field: string;
