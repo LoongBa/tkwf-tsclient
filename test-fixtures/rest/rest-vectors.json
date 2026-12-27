@@ -1,6 +1,6 @@
 {
-  "fixtureVersion": 2,
-  "description": "v4.10.188 (C-1): four-end shared REST vectors (C#/TS/Dart/ArkTS) — IR rest metadata execution (route/query/body/wrapper/prefix/subDomain/fail-loud) + prefix drift comparator. Byte-identical copies: tkwf-tsclient/test-fixtures/rest/rest-vectors.json, tkwf-dart-client/fixtures/rest-vectors.json, tkwf-arkts-client/fixtures/rest-vectors.json, _TKWF/_Tests/Domain.ApiClient.SG.Tests/Fixtures/rest-vectors.json.",
+  "fixtureVersion": 3,
+  "description": "v4.10.211 (ADR174): four-end shared REST vectors v3 (C#/TS/Dart/ArkTS; single REST root manifest v2 + diagnosticPrefix) — IR rest metadata execution (route/query/body/wrapper/prefix/subDomain/fail-loud) + prefix drift comparator. Byte-identical copies: tkwf-tsclient/test-fixtures/rest/rest-vectors.json, tkwf-dart-client/fixtures/rest-vectors.json, tkwf-arkts-client/fixtures/rest-vectors.json, _TKWF/_Tests/Domain.ApiClient.SG.Tests/Fixtures/rest-vectors.json.",
   "operations": {
     "users": {
       "method": "GET",
@@ -561,9 +561,10 @@
   ],
   "prefixDiagnostics": {
     "manifest": {
+      "schemaVersion": 2,
       "restBasePath": "api",
-      "extensionRestBasePath": "api",
-      "modules": { "Ext": "ext", "Items": "items", "StoreInfo": "store" }
+      "modules": { "Ext": "ext", "Items": "items", "StoreInfo": "store" },
+      "protocolPrefixes": ["/ext"]
     },
     "cases": [
       {
@@ -574,12 +575,12 @@
         "expectDrifts": []
       },
       {
-        "name": "basePath drift in default scope",
+        "name": "basePath drift from actual pathPrefix",
         "pathPrefix": "/v2",
         "restModulePrefixes": null,
         "fields": ["users"],
         "expectDrifts": [
-          { "kind": "basePath", "scope": "default", "moduleKey": null, "clientValue": "v2", "serverValue": "api" }
+          { "kind": "basePath", "moduleKey": null, "clientValue": "v2", "serverValue": "api" }
         ]
       },
       {
@@ -588,7 +589,7 @@
         "restModulePrefixes": { "StoreInfo": "merchant" },
         "fields": ["listStores"],
         "expectDrifts": [
-          { "kind": "modulePrefix", "scope": null, "moduleKey": "StoreInfo", "clientValue": "merchant", "serverValue": "store" }
+          { "kind": "modulePrefix", "moduleKey": "StoreInfo", "clientValue": "merchant", "serverValue": "store" }
         ]
       },
       {
@@ -597,7 +598,7 @@
         "restModulePrefixes": { "StoreInfo": "" },
         "fields": ["listStores"],
         "expectDrifts": [
-          { "kind": "modulePrefix", "scope": null, "moduleKey": "StoreInfo", "clientValue": "", "serverValue": "store" }
+          { "kind": "modulePrefix", "moduleKey": "StoreInfo", "clientValue": "", "serverValue": "store" }
         ]
       },
       {
@@ -606,35 +607,62 @@
         "restModulePrefixes": null,
         "fields": ["ghostModuleOp"],
         "expectDrifts": [
-          { "kind": "modulePrefix", "scope": null, "moduleKey": "Ghost", "clientValue": "g", "serverValue": null }
+          { "kind": "modulePrefix", "moduleKey": "Ghost", "clientValue": "g", "serverValue": null }
         ]
       },
       {
-        "name": "extension scope basePath drift uses extensionRestBasePath",
+        "name": "extension module op under single rest root has no drift",
         "pathPrefix": "/api",
         "restModulePrefixes": { "Ext": "ext" },
         "fields": ["extOp"],
         "expectDrifts": []
       },
       {
-        "name": "extension scope pathPrefix mismatch reported with extension scope",
+        "name": "module op with mismatched pathPrefix reports single basePath drift",
         "pathPrefix": "/extapi",
         "restModulePrefixes": { "Ext": "ext" },
         "fields": ["extOp"],
         "expectDrifts": [
-          { "kind": "basePath", "scope": "extension", "moduleKey": null, "clientValue": "extapi", "serverValue": "api" }
+          { "kind": "basePath", "moduleKey": null, "clientValue": "extapi", "serverValue": "api" }
         ]
       },
       {
-        "name": "both scopes drifting with multiple modules sorted deterministically",
+        "name": "multiple modules drifting sorted deterministically (kind then moduleKey)",
         "pathPrefix": "/v2",
         "restModulePrefixes": { "StoreInfo": "merchant", "Items": "it" },
         "fields": ["getItem", "listStores", "users"],
         "expectDrifts": [
-          { "kind": "basePath", "scope": "default", "moduleKey": null, "clientValue": "v2", "serverValue": "api" },
-          { "kind": "basePath", "scope": "extension", "moduleKey": null, "clientValue": "v2", "serverValue": "api" },
-          { "kind": "modulePrefix", "scope": null, "moduleKey": "Items", "clientValue": "it", "serverValue": "items" },
-          { "kind": "modulePrefix", "scope": null, "moduleKey": "StoreInfo", "clientValue": "merchant", "serverValue": "store" }
+          { "kind": "basePath", "moduleKey": null, "clientValue": "v2", "serverValue": "api" },
+          { "kind": "modulePrefix", "moduleKey": "Items", "clientValue": "it", "serverValue": "items" },
+          { "kind": "modulePrefix", "moduleKey": "StoreInfo", "clientValue": "merchant", "serverValue": "store" }
+        ]
+      },
+      {
+        "name": "deployment pathPrefix with matching diagnosticPrefix has no drift",
+        "pathPrefix": "/m/tenant/api",
+        "diagnosticPrefix": "/api",
+        "restModulePrefixes": { "StoreInfo": "store" },
+        "fields": ["listStores", "users"],
+        "expectDrifts": []
+      },
+      {
+        "name": "deployment pathPrefix without diagnosticPrefix falls back to pathPrefix and drifts",
+        "pathPrefix": "/m/tenant/api",
+        "diagnosticPrefix": null,
+        "restModulePrefixes": { "StoreInfo": "store" },
+        "fields": ["listStores"],
+        "expectDrifts": [
+          { "kind": "basePath", "moduleKey": null, "clientValue": "m/tenant/api", "serverValue": "api" }
+        ]
+      },
+      {
+        "name": "diagnosticPrefix mismatch drifts even when actual pathPrefix matches logical root",
+        "pathPrefix": "/api",
+        "diagnosticPrefix": "/v2",
+        "restModulePrefixes": null,
+        "fields": ["users"],
+        "expectDrifts": [
+          { "kind": "basePath", "moduleKey": null, "clientValue": "v2", "serverValue": "api" }
         ]
       }
     ]

@@ -22,10 +22,11 @@ interface RestVectorCase {
 interface RestPrefixDiagnosticCase {
   name: string;
   pathPrefix?: string;
+  diagnosticPrefix?: string;
   restModulePrefixes?: Record<string, string> | null;
   fields: string[];
   expectDrifts: Array<{
-    kind: string; scope: string | null; moduleKey: string | null;
+    kind: string; moduleKey: string | null;
     clientValue: string; serverValue: string | null;
   }>;
 }
@@ -1116,8 +1117,8 @@ describe("RestTransport", () => {
   });
 
   describe("v4.10.188 C-1: fixtureVersion + prefix diagnostics + upload CallOptions", () => {
-    it("shared REST fixture is fixtureVersion 2", () => {
-      expect(REST_FIXTURE.fixtureVersion).toBe(2);
+    it("shared REST fixture is fixtureVersion 3", () => {
+      expect(REST_FIXTURE.fixtureVersion).toBe(3);
       expect(REST_FIXTURE.cases.length).toBeGreaterThan(30);
     });
 
@@ -1127,13 +1128,45 @@ describe("RestTransport", () => {
         for (const field of vector.fields) subset[field] = REST_FIXTURE.operations[field];
         const drifts = diffRestRouting(
           REST_FIXTURE.prefixDiagnostics.manifest as never,
-          vector.pathPrefix,
+          vector.diagnosticPrefix ?? vector.pathPrefix,
           vector.restModulePrefixes ?? undefined,
           subset,
         );
         expect(drifts).toEqual(vector.expectDrifts);
       });
     }
+
+    it("restDiagnosticPrefix separates logical prefix from deployment pathPrefix", async () => {
+      const manifest = REST_FIXTURE.prefixDiagnostics.manifest;
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.mocked(fetch)
+        .mockResolvedValueOnce({
+          ok: true, status: 200,
+          json: () => Promise.resolve(manifest),
+          text: () => Promise.resolve(JSON.stringify(manifest)),
+          headers: new Headers(),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true, status: 200,
+          json: () => Promise.resolve({ ok: true }),
+          text: () => Promise.resolve('{"ok":true}'),
+          headers: new Headers(),
+        } as Response);
+      const transport = new RestTransport({
+        url: "http://localhost:5000",
+        restOperations: REST_FIXTURE.operations,
+        pathPrefix: "/m/tenant/api",
+        restDiagnosticPrefix: "/api",
+        restModulePrefixes: { StoreInfo: "store" },
+      });
+      await transport.execute({ field: "listStores", type: "query" });
+      expect(warnSpy).not.toHaveBeenCalled();
+      const fetchMock = vi.mocked(fetch);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[1][0]).toBe(
+        "http://localhost:5000/m/tenant/api/store/store-info/list-stores",
+      );
+    });
 
     it("manifest no-drift: first meta call fetches manifest once and continues", async () => {
       const manifest = REST_FIXTURE.prefixDiagnostics.manifest;

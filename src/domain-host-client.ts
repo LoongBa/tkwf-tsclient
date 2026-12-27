@@ -43,6 +43,8 @@ export interface DomainHostClientOptions {
   restModulePrefixes?: Readonly<Record<string, string>>;
   /** v4.10.188 (C-1b): REST 前缀漂移诊断模式（默认 "warn"）。透传到 RestTransport。 */
   restPrefixDiagnostics?: import("./rest-transport").TkwfRestPrefixDiagnosticsMode;
+  /** v4.10.211 (ADR174): 逻辑前缀（仅漂移比较；app 相对路径，不含部署 PathBase；未设回退 restPathPrefix）。 */
+  restDiagnosticPrefix?: string;
   /** v4.10.188 (C-1b): manifest 路径（默认 "/_tk/rest-routing"）。 */
   restPrefixManifestPath?: string;
   /** v4.10.188 (C-1b): 漂移回调（warn 模式）。 */
@@ -141,6 +143,7 @@ export class DomainHostClient {
   private restOperations?: Readonly<Record<string, TkwfRestOperationMeta>>;
   private restModulePrefixes?: Readonly<Record<string, string>>;
   private restPrefixDiagnostics?: import("./rest-transport").TkwfRestPrefixDiagnosticsMode;
+  private restDiagnosticPrefix?: string;
   private restPrefixManifestPath?: string;
   private onRestPrefixDrift?: (drifts: import("./rest-transport").TkwfRestPrefixDrift[]) => void;
   private storage?: Storage;
@@ -191,6 +194,7 @@ export class DomainHostClient {
     this.restOperations = options?.restOperations;
     this.restModulePrefixes = options?.restModulePrefixes;
     this.restPrefixDiagnostics = options?.restPrefixDiagnostics;
+    this.restDiagnosticPrefix = options?.restDiagnosticPrefix;
     this.restPrefixManifestPath = options?.restPrefixManifestPath;
     this.onRestPrefixDrift = options?.onRestPrefixDrift;
     this.storage = options?.storage;
@@ -421,6 +425,7 @@ export class DomainHostClient {
         restOperations: this.restOperations,
         restModulePrefixes: this.restModulePrefixes,
         ...(this.restPrefixDiagnostics !== undefined ? { restPrefixDiagnostics: this.restPrefixDiagnostics } : {}),
+        ...(this.restDiagnosticPrefix !== undefined ? { restDiagnosticPrefix: this.restDiagnosticPrefix } : {}),
         ...(this.restPrefixManifestPath !== undefined ? { restPrefixManifestPath: this.restPrefixManifestPath } : {}),
         ...(this.onRestPrefixDrift !== undefined ? { onRestPrefixDrift: this.onRestPrefixDrift } : {}),
       });

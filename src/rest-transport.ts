@@ -68,21 +68,21 @@ export interface TkwfRestOperationMeta {
 /** v4.10.188 (C-1b): 前缀漂移诊断模式（默认 warn）。 */
 export type TkwfRestPrefixDiagnosticsMode = "off" | "warn" | "strict";
 
-/** v4.10.188 (C-1b): 单条前缀漂移（四端同一规范）。 */
+/** v4.10.211 (ADR174): 单条前缀漂移（四端同一规范，单 REST 根无 scope）。 */
 export interface TkwfRestPrefixDrift {
   kind: "basePath" | "modulePrefix";
-  scope: "default" | "extension" | null;
   moduleKey: string | null;
   clientValue: string;
   serverValue: string | null;
 }
 
-/** v4.10.188 (C-1b): 服务端运行时路由清单（GET /_tk/rest-routing）。 */
+/** v4.10.211 (ADR174): 服务端运行时路由清单 v2（GET /_tk/rest-routing）。`protocolPrefixes` 仅观测，不参与比较。 */
 export interface TkwfRestRoutingManifest {
   schemaVersion?: number;
   restBasePath: string;
-  extensionRestBasePath?: string;
   modules: Record<string, string>;
+  /** 观测字段（宿主根协议前缀）；客户端忽略，不参与漂移比较。 */
+  protocolPrefixes?: ReadonlyArray<string>;
 }
 
 /** v4.10.188 (C-1): uploadFile 统一 TkwfCallOptions 选项对象（破坏性签名收敛）。 */
@@ -129,12 +129,19 @@ export interface RestTransportOptions extends TransportOptions {
   restModulePrefixes?: Readonly<Record<string, string>>;
 
   /**
-   * v4.10.188 (C-1b): 前缀漂移诊断模式（默认 `"warn"`）：
+   * v4.10.211 (ADR174): 前缀漂移诊断模式（默认 `"warn"`）：
    * 首次 meta 路径 REST 调用前 single-flight 拉取服务端路由清单（匿名/无重试/3s/无拦截器），
-   * 对比 pathPrefix 与生效模块前缀；`warn` 告警+回调继续，`strict` 抛 INVALID_ARGUMENT，`off` 关闭。
+   * 对比逻辑前缀（restDiagnosticPrefix，未设回退 pathPrefix）与生效模块前缀；
+   * `warn` 告警+回调继续，`strict` 抛 INVALID_ARGUMENT，`off` 关闭。
    * manifest 不可达：warn 静默放行（旧服务端），strict 抛错。
    */
   restPrefixDiagnostics?: TkwfRestPrefixDiagnosticsMode;
+
+  /**
+   * v4.10.211 (ADR174): 逻辑前缀（**仅用于漂移比较**；app 相对路径，与 manifest 同语义，
+   * **不含部署 PathBase** 如 `/m/{mid}`）。未设时回退实际 `pathPrefix`；实际请求 URL 拼接不受影响。
+   */
+  restDiagnosticPrefix?: string;
 
   /** v4.10.188 (C-1b): manifest 路径（host 根相对路径，默认 `/_tk/rest-routing`）。 */
   restPrefixManifestPath?: string;
@@ -144,18 +151,18 @@ export interface RestTransportOptions extends TransportOptions {
 }
 
 /**
- * v4.10.188 (C-1b): 四端同一比较规范——路径前缀 / 模块前缀漂移比较器
- * （共享向量 `prefixDiagnostics` 锁定；C#/TS/Dart/ArkTS 语义一致）。
+ * v4.10.211 (ADR174): 四端同一比较规范——路径前缀 / 模块前缀漂移比较器
+ * （共享向量 `prefixDiagnostics` 锁定；C#/TS/Dart/ArkTS 语义一致，单 REST 根无 scope）。
  *
- * - basePath：按操作 `moduleKey` 是否非空选择作用域（非空 → extensionRestBasePath，否则 restBasePath）；
- *   与客户端 pathPrefix 规范化（trim '/'）不等 → `{kind:"basePath", scope, moduleKey:null, ...}`（同 scope 去重）。
+ * - basePath：有操作时比较一次——`diagnosticPrefix` 规范化（trim '/'）与 manifest `restBasePath`
+ *   不等 → `{kind:"basePath", moduleKey:null, ...}`。
  * - modulePrefix：对每个非空 moduleKey（field ASCII 序首个操作的 moduleDefaultPrefix 为默认），
  *   客户端生效前缀（restModulePrefixes[key] ?? default）与服务端 manifest.modules[key]（缺失=null）比较。
- * - 排序：kind（basePath 先）→ scope/moduleKey 升序。
+ * - 排序：kind（basePath 先）→ moduleKey 升序。
  */
 export function diffRestRouting(
   manifest: TkwfRestRoutingManifest,
-  pathPrefix: string | undefined,
+  diagnosticPrefix: string | undefined,
   restModulePrefixes: Readonly<Record<string, string>> | undefined,
   operations: Readonly<Record<string, TkwfRestOperationMeta>>,
 ): TkwfRestPrefixDrift[] {
@@ -164,16 +171,11 @@ export function diffRestRouting(
   const entries = Object.keys(operations).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
     .map((field) => ({ field, meta: operations[field] }));
   const drifts: TkwfRestPrefixDrift[] = [];
-  const clientBase = normalize(pathPrefix);
-  const extensionBase = manifest.extensionRestBasePath ?? manifest.restBasePath;
-
-  for (const scope of ["default", "extension"] as const) {
-    const relevant = entries.filter((e) =>
-      ((e.meta.moduleKey ?? "").length > 0 ? "extension" : "default") === scope);
-    if (relevant.length === 0) continue;
-    const serverBase = normalize(scope === "extension" ? extensionBase : manifest.restBasePath);
+  const clientBase = normalize(diagnosticPrefix);
+  if (entries.length > 0) {
+    const serverBase = normalize(manifest.restBasePath);
     if (clientBase !== serverBase) {
-      drifts.push({ kind: "basePath", scope, moduleKey: null, clientValue: clientBase, serverValue: serverBase });
+      drifts.push({ kind: "basePath", moduleKey: null, clientValue: clientBase, serverValue: serverBase });
     }
   }
 
@@ -192,7 +194,6 @@ export function diffRestRouting(
     if (clientPrefix !== serverPrefix) {
       drifts.push({
         kind: "modulePrefix",
-        scope: null,
         moduleKey: key,
         clientValue: clientPrefix,
         serverValue: serverPrefix,
@@ -207,7 +208,7 @@ export function diffRestRouting(
     return left < right ? -1 : left > right ? 1 : 0;
   };
   drifts.sort((a, b) =>
-    kindRank(a) - kindRank(b) || cmp(a.scope, b.scope) || cmp(a.moduleKey, b.moduleKey));
+    kindRank(a) - kindRank(b) || cmp(a.moduleKey, b.moduleKey));
   return drifts;
 }
 
@@ -408,6 +409,7 @@ export class RestTransport extends BaseHttpTransport implements TkwfRawResultTra
   private restOperations?: Readonly<Record<string, TkwfRestOperationMeta>>;
   private restModulePrefixes?: Readonly<Record<string, string>>;
   private restPrefixDiagnostics: TkwfRestPrefixDiagnosticsMode;
+  private restDiagnosticPrefix: string;
   private restPrefixManifestPath: string;
   private onRestPrefixDrift?: (drifts: TkwfRestPrefixDrift[]) => void;
   private prefixManifestTask?: Promise<TkwfRestRoutingManifest | null>;
@@ -448,6 +450,7 @@ export class RestTransport extends BaseHttpTransport implements TkwfRawResultTra
       );
     }
     this.restPrefixDiagnostics = mode;
+    this.restDiagnosticPrefix = options.restDiagnosticPrefix ?? this.pathPrefix;
     this.restPrefixManifestPath = options.restPrefixManifestPath ?? "/_tk/rest-routing";
     this.onRestPrefixDrift = options.onRestPrefixDrift;
   }
@@ -471,7 +474,7 @@ export class RestTransport extends BaseHttpTransport implements TkwfRawResultTra
       if (mode === "strict") {
         throw new DomainClientError(
           `REST routing manifest is unavailable at "${this.restPrefixManifestPath}" (strict prefix diagnostics). ` +
-          "Ensure the server calls UseRestApiService (maps /_tk/rest-routing anonymously) or set restPrefixDiagnostics to \"warn\"/\"off\".",
+          "Ensure the server enables REST via UseApiService(opt => opt.UseRest()) (maps /_tk/rest-routing anonymously) or set restPrefixDiagnostics to \"warn\"/\"off\".",
           "INVALID_ARGUMENT",
         );
       }
@@ -486,16 +489,16 @@ export class RestTransport extends BaseHttpTransport implements TkwfRawResultTra
     };
     const drifts = diffRestRouting(
       manifest,
-      this.pathPrefix,
+      this.restDiagnosticPrefix,
       this.restModulePrefixes,
       { [field]: synthetic },
     );
     if (drifts.length === 0) return;
     const detail = drifts.map((d) =>
       d.kind === "basePath"
-        ? `basePath[${d.scope}]: client='${d.clientValue}' server='${d.serverValue}'`
+        ? `basePath: client='${d.clientValue}' server='${d.serverValue}'`
         : `modulePrefix[${d.moduleKey}]: client='${d.clientValue}' server='${d.serverValue ?? "<missing>"}'`,
-    ).join("; ") + " — check TKWF:Api:RestBasePath / TKWF:Api:Modules:{Key}:Prefix and client restModulePrefixes/restPathPrefix.";
+    ).join("; ") + " — check TKWF:Api:RestBasePath / TKWF:Api:Modules:{Key}:Prefix and client restModulePrefixes/restPathPrefix/restDiagnosticPrefix.";
     if (mode === "strict") {
       throw new DomainClientError(`REST prefix drift detected before request: ${detail}`, "INVALID_ARGUMENT");
     }
@@ -535,17 +538,16 @@ export class RestTransport extends BaseHttpTransport implements TkwfRawResultTra
     if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
     const rec = raw as Record<string, unknown>;
     if (typeof rec.restBasePath !== "string") return null;
-    if (rec.extensionRestBasePath !== undefined && typeof rec.extensionRestBasePath !== "string") return null;
     if (rec.modules === null || typeof rec.modules !== "object" || Array.isArray(rec.modules)) return null;
     const modules: Record<string, string> = {};
     for (const [key, value] of Object.entries(rec.modules as Record<string, unknown>)) {
       if (typeof value !== "string") return null;
       modules[key] = value;
     }
+    // v4.10.211 (ADR174): 单 REST 根；忽略 protocolPrefixes（观测字段）、旧 extensionRestBasePath 与未知字段。
     return {
       schemaVersion: typeof rec.schemaVersion === "number" ? rec.schemaVersion : undefined,
       restBasePath: rec.restBasePath,
-      extensionRestBasePath: rec.extensionRestBasePath as string | undefined,
       modules,
     };
   }
