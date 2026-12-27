@@ -2,6 +2,21 @@
 // 本文件定义 SDK 基础类型，不依赖 codegen 产物。
 // 字段代理接口（如 MerchantUserInfoFields）由 codegen 生成在 domain-client.g.ts 中。
 
+import { DomainClientError } from "./domain-client-error";
+import { GRAPHQL_DECIMAL_LITERAL_PATTERN } from "./decimal-pattern";
+
+// v4.10.212 (C-61 / N-3)：构造期校验单源——共享模块内定义，避免 CLI 依赖链。
+export const GRAPHQL_ENUM_NAME_PATTERN = /^[_A-Za-z][_0-9A-Za-z]*$/;
+
+function safeLiteralText(value: unknown): string {
+  try {
+    const text = JSON.stringify(value);
+    return text === undefined ? String(value) : text;
+  } catch {
+    return String(value);
+  }
+}
+
 // ── 谓词节点 ──
 
 /**
@@ -48,6 +63,21 @@ export class GraphQLRawLiteral {
   readonly value: string;
 
   constructor(kind: GraphQLRawLiteralKind, value: string) {
+    // v4.10.212 (C-61 / N-3)：构造期 fail-loud 校验（enum=GraphQL Name / decimal=数字字面量），
+    // 恶意/非法字面量不得进入编译阶段；与 query-builder.ts 的包装校验同源。
+    if (kind !== "enum" && kind !== "decimal") {
+      throw new DomainClientError(
+        `QueryBuilder: unsupported GraphQLRawLiteral kind ${safeLiteralText(kind)} (expected "enum" or "decimal").`,
+        "INVALID_ARGUMENT",
+      );
+    }
+    const pattern = kind === "enum" ? GRAPHQL_ENUM_NAME_PATTERN : GRAPHQL_DECIMAL_LITERAL_PATTERN;
+    if (typeof value !== "string" || !pattern.test(value)) {
+      throw new DomainClientError(
+        `QueryBuilder: invalid GraphQL ${kind} literal ${safeLiteralText(value)} (${pattern}).`,
+        "INVALID_ARGUMENT",
+      );
+    }
     this.kind = kind;
     this.value = value;
   }

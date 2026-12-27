@@ -1009,6 +1009,23 @@ const count = await qb.countAsync();
           status: { in: [new GraphQLRawLiteral("enum", "Active"), new GraphQLRawLiteral("enum", "Pending")] },
         }),
       ).toBe("{ status: { in: [Active, Pending] } }");
+
+      // v4.10.212 (C-61 / N-3)：构造期即 fail-loud（不依赖编译阶段二次校验）
+      const ctorBadEnum = captureThrow(() => new GraphQLRawLiteral("enum", "Bad-Name"));
+      expect(ctorBadEnum).toBeInstanceOf(DomainClientError);
+      expect((ctorBadEnum as Error).message).toContain("Bad-Name");
+      const ctorBadDecimal = captureThrow(() => new GraphQLRawLiteral("decimal", "12."));
+      expect(ctorBadDecimal).toBeInstanceOf(DomainClientError);
+      const ctorBigIntKind = captureThrow(() => new GraphQLRawLiteral(1n as unknown as "enum", "x"));
+      expect(ctorBigIntKind).toBeInstanceOf(DomainClientError);
+      expect((ctorBigIntKind as Error).message).toContain("1");
+
+      // v4.10.212 (C-61 / N-1)：BigInt 输入不得令错误消息 JSON.stringify 抛 TypeError
+      const opsForBigInt = createEnumOps<MockEntityFields>("status", {} as MockEntityFields);
+      const bigIntErr = captureThrow(() => opsForBigInt.eq(1n as unknown as string));
+      expect(bigIntErr).toBeInstanceOf(DomainClientError);
+      expect((bigIntErr as Error).message).toContain("1");
+      expect(bigIntErr).toMatchObject({ code: "INVALID_ARGUMENT" });
       const badCondition = captureThrow(() =>
         serialize({ status: { eq: new GraphQLRawLiteral("bogus" as unknown as "enum", "x") } }),
       );

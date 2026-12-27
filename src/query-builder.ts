@@ -3,7 +3,7 @@
 
 import { DomainClientError } from "./domain-client-error";
 import type { Transport, TkwfCallOptions } from "./transport";
-import { PagedResponse, AggregateResponse, AggregateFieldsBuilder, GroupBuilder, GraphQLRawLiteral, ENUM_META_TYPE } from "./query-builder-types";
+import { PagedResponse, AggregateResponse, AggregateFieldsBuilder, GroupBuilder, GraphQLRawLiteral, ENUM_META_TYPE, GRAPHQL_ENUM_NAME_PATTERN } from "./query-builder-types";
 import type { PredicateNode, SortNode, StringFieldOperators, NumberFieldOperators, DecimalFieldOperators, DateFieldOperators, BooleanFieldOperators, EnumFieldOperators } from "./query-builder-types";
 import { GRAPHQL_DECIMAL_LITERAL_PATTERN } from "./decimal-pattern";
 import { DEFAULT_SCALAR_WIRES } from "./codegen/scalar-registry";
@@ -15,8 +15,6 @@ export { GRAPHQL_DECIMAL_LITERAL_PATTERN } from "./decimal-pattern";
 
 export function dummyAsc(this: SortNode): SortNode { return { field: this.field, isDesc: false, asc: this.asc, desc: this.desc }; }
 export function dummyDesc(this: SortNode): SortNode { return { field: this.field, isDesc: true, asc: this.asc, desc: this.desc }; }
-
-const GRAPHQL_ENUM_NAME_PATTERN = /^[_A-Za-z][_0-9A-Za-z]*$/;
 
 function literalText(value: unknown): string {
   try {
@@ -46,7 +44,7 @@ function wrapDecimalLiteral(field: string, operator: string, value: unknown, ind
 function invalidEnumLiteralError(field: string, operator: string, value: unknown, index?: number): DomainClientError {
   const position = index === undefined ? `${field}.${operator}` : `${field}.${operator}[${index}]`;
   return new DomainClientError(
-    `QueryBuilder: invalid GraphQL enum literal ${JSON.stringify(value)} for '${position}' (must match GraphQL Name ${GRAPHQL_ENUM_NAME_PATTERN}).`,
+    `QueryBuilder: invalid GraphQL enum literal ${literalText(value)} for '${position}' (must match GraphQL Name ${GRAPHQL_ENUM_NAME_PATTERN}).`,
     "INVALID_ARGUMENT",
   );
 }
@@ -65,7 +63,7 @@ function formatRawLiteral(literal: GraphQLRawLiteral): string {
   if (kind === "enum") {
     if (typeof value !== "string" || !GRAPHQL_ENUM_NAME_PATTERN.test(value)) {
       throw new DomainClientError(
-        `QueryBuilder: invalid GraphQL enum literal ${JSON.stringify(value)} (must match GraphQL Name ${GRAPHQL_ENUM_NAME_PATTERN}).`,
+        `QueryBuilder: invalid GraphQL enum literal ${literalText(value)} (must match GraphQL Name ${GRAPHQL_ENUM_NAME_PATTERN}).`,
         "INVALID_ARGUMENT",
       );
     }
@@ -81,7 +79,7 @@ function formatRawLiteral(literal: GraphQLRawLiteral): string {
     return value;
   }
   throw new DomainClientError(
-    `QueryBuilder: unsupported GraphQLRawLiteral kind ${JSON.stringify(kind)} (expected "enum" or "decimal").`,
+    `QueryBuilder: unsupported GraphQLRawLiteral kind ${literalText(kind)} (expected "enum" or "decimal").`,
     "INVALID_ARGUMENT",
   );
 }
