@@ -24,6 +24,30 @@ const DEFAULT_REDEEM_TICKET_PATH = "/api/auth/login/ticket/redeem";
 /** 票据换令牌 PKCE——`POST {prefix}/ticket/exchange`。 */
 const DEFAULT_EXCHANGE_TICKET_PATH = "/api/auth/ticket/exchange";
 
+/**
+ * V1.11.2 (BD-001): AuthCenter `TokenResponse` wire 归一化——
+ * 服务端现行契约（`AuthCenter.Abstractions` `[JsonPropertyName]` 单一 snake_case）：
+ * `access_token` / `refresh_token` / `token_type` / `expires_in`。
+ * SDK 对外 `ExternalLoginResult` 为 camelCase 严格 4 字段；响应读取 snake 优先、旧版 camelCase 兜底
+ * （兜底为补丁兼容过渡，待消费方全部对接 AuthCenter ≥ V0.22.0 后移除）。
+ * 仅做 wire 形状归一（字段类型由服务端 DTO 保证）；非对象输入安全返回四字段 undefined。
+ * 缺 `access_token` 不在此抛错——由领域层 `applyExternalSession` / `loginByExternal` / `refreshJwt`
+ * 守卫为 `JWT_SESSION_INVALID`（失败时不落损坏会话）。
+ * 注：`onResponse` 钩子观察到的是服务端原始 wire 响应体（snake_case），归一仅作用于能力方法返回值。
+ */
+function parseTokenResponse(raw: unknown): ExternalLoginResult {
+  const record =
+    raw !== null && typeof raw === "object"
+      ? (raw as Record<string, unknown>)
+      : {};
+  return {
+    accessToken: (record.access_token ?? record.accessToken) as string,
+    refreshToken: (record.refresh_token ?? record.refreshToken) as string,
+    tokenType: (record.token_type ?? record.tokenType) as string,
+    expiresIn: (record.expires_in ?? record.expiresIn) as number,
+  };
+}
+
 // ── v4.10.174 (ADR159): IR rest 元数据封闭集与显式内置边界 ──
 
 /** REST HTTP 动词封闭集（对齐服务端 `RestEndpointConvention.ToHttpMethod`）。 */
@@ -803,7 +827,8 @@ export class RestTransport extends BaseHttpTransport implements TkwfRawResultTra
    * - path 解析 = URL 单一事实源 urlMap：`urlMap["loginByExternal"] ?? DEFAULT_EXTERNAL_LOGIN_PATH`
    * - `{channelType}` 模板参数经 `encodeURIComponent` 注入 path（S2，防特殊字符路径错配）
    * - body = 参数原样透传（含 code/channel_id/state/ticket 等平台协议字段，无客户端枚举）
-   * - 成功 → `ExternalLoginResult`（camelCase wire 1:1 映射）；响应缺 accessToken → `JWT_SESSION_INVALID`
+   * - 成功 → `ExternalLoginResult`（服务端 `TokenResponse` snake_case wire 经 `parseTokenResponse`
+   *   归一为 camelCase 4 字段）；响应缺 `access_token` → `JWT_SESSION_INVALID`
    * - 沿用 BaseHttpTransport 生命周期（onRequest/signHandler/retry/onResponse/事件）
    */
   async loginByExternal(input: {
@@ -839,17 +864,19 @@ export class RestTransport extends BaseHttpTransport implements TkwfRawResultTra
       ...logicalCallOptions(input.callOptions),
     };
 
-    return this.executeHttp<ExternalLoginResult>(
+    const result = await this.executeHttp<unknown>(
       { url, method: "POST", headers, body: JSON.stringify(input.parameters) },
       ctx,
     );
+    return parseTokenResponse(result);
   }
 
   /**
    * V1.0.12: 外部 IdP 会话续期——`POST {base}{urlMap["refreshToken"] ?? "/api/auth/refresh"}`。
    *
-   * - body = `JSON.stringify({ refreshToken })`（camelCase 显式契约——服务端 RefreshRequest 无
-   *   [JsonPropertyName]，wire key 为 `refreshToken`，非 `refresh_token`）
+   * - body = `JSON.stringify({ refresh_token })`（snake_case 单键——认证中心 `RefreshRequest`
+   *   `[JsonPropertyName("refresh_token")]` 唯一 wire 契约，见 V1.11.2 BD-001）
+   * - 响应同 `TokenResponse` snake_case wire，经 `parseTokenResponse` 归一为 `ExternalLoginResult`
    * - 4xx（refresh token 失效/被撤销）→ 抛 `JWT_SESSION_INVALID`（M7 错误分层：与 access 401 AUTH_EXPIRED 可区分；
    *   调用方据此决定 re-prompt 而非自动跳转）
    * - 网络失败（NETWORK_ERROR）→ 保留 externalSession（access 仍可用至过期）——S4 语义由调用方分层
@@ -873,21 +900,22 @@ export class RestTransport extends BaseHttpTransport implements TkwfRawResultTra
     const ctx: RequestContext = {
       field: "refreshToken",
       type: "mutation",
-      variables: { refreshToken: input.refreshToken },
+      variables: { refresh_token: input.refreshToken },
       timestamp,
       ...logicalCallOptions(input.callOptions),
     };
 
     try {
-      return await this.executeHttp<ExternalLoginResult>(
+      const result = await this.executeHttp<unknown>(
         {
           url,
           method: "POST",
           headers,
-          body: JSON.stringify({ refreshToken: input.refreshToken }),
+          body: JSON.stringify({ refresh_token: input.refreshToken }),
         },
         ctx,
       );
+      return parseTokenResponse(result);
     } catch (err) {
       // M7/S4 错误分层（Oracle 代码审核 M4）：仅把**明确的 refresh 业务失败**归一为 JWT_SESSION_INVALID——
       // refresh token 失效/被撤销（服务端 4xx 且 body 命中 INVALID_ARGUMENT / JWT_SESSION_INVALID / AUTH_EXPIRED）。
@@ -914,7 +942,7 @@ export class RestTransport extends BaseHttpTransport implements TkwfRawResultTra
    * V1.1.0: 票据 SPA 兑现——`POST {base}{urlMap["loginByTicket"] ?? "/api/auth/login/ticket"}`。
    *
    * - body = `{ ticket, channel_id }`（snake_case wire——认证中心契约；channelId 缺省不传键）
-   * - 成功 → `ExternalLoginResult`（与 loginByExternal 同 wire 契约：camelCase TokenResponse）
+   * - 成功 → `ExternalLoginResult`（与 loginByExternal 同 `TokenResponse` snake_case wire 归一契约）
    * - 400 `TICKET_INVALID`/`ACCOUNT_FROZEN`/`ACCOUNT_DISABLED` → 经 errorCode 透传（P0-2 闭环）可达，
    *   不按状态码硬判（400 亦可能是业务冻结/禁用）
    */
@@ -945,10 +973,11 @@ export class RestTransport extends BaseHttpTransport implements TkwfRawResultTra
       ...logicalCallOptions(input.callOptions),
     };
 
-    return this.executeHttp<ExternalLoginResult>(
+    const result = await this.executeHttp<unknown>(
       { url, method: "POST", headers, body: JSON.stringify(body) },
       ctx,
     );
+    return parseTokenResponse(result);
   }
 
   /**
@@ -996,7 +1025,7 @@ export class RestTransport extends BaseHttpTransport implements TkwfRawResultTra
    *
    * - **codeVerifier 显式参数（P0-1）**：verifier 在签发/授权侧生成并自持（服务端存 hash）——
    *   内部生成必不匹配；调用方经 `randomCodeVerifier()` 生成后自持，换取时回传
-   * - 成功 → `ExternalLoginResult`；冻结/禁用 400 → errorCode 透传（票不消耗，解冻后同票可换）
+   * - 成功 → `ExternalLoginResult`（同 `TokenResponse` snake_case wire 归一契约）；冻结/禁用 400 → errorCode 透传（票不消耗，解冻后同票可换）
    */
   async exchangeTicket(input: {
     ticket: string;
@@ -1043,10 +1072,11 @@ export class RestTransport extends BaseHttpTransport implements TkwfRawResultTra
       ...logicalCallOptions(input.callOptions),
     };
 
-    return this.executeHttp<ExternalLoginResult>(
+    const result = await this.executeHttp<unknown>(
       { url, method: "POST", headers, body: JSON.stringify(body) },
       ctx,
     );
+    return parseTokenResponse(result);
   }
 
   /**

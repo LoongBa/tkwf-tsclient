@@ -448,7 +448,7 @@ describe("DomainClientUser", () => {
           channel_id: "w",
         });
 
-        // 返回 ExternalLoginResult 严格 4 字段（wire 1:1，N2: 无 userName/displayName）
+        // 返回 ExternalLoginResult 严格 4 字段（SDK 对外契约，N2: 无 userName/displayName）
         expect(result).toEqual(extLoginResult);
         expect(user.externalSession?.accessToken).toBe("at1");
         expect(user.isAuthenticated).toBe(true);
@@ -474,8 +474,8 @@ describe("DomainClientUser", () => {
         expect(persisted.sessionKey).toBeNull();
       });
 
-      it("负路径: wire casing 错误（snake_case）→ JWT_SESSION_INVALID 且不写 storage", async () => {
-        // 模拟服务端返 snake_case（accessToken undefined）→ 守卫显式失败
+      it("负路径: Transport 返回未归一原始 snake 对象（缺 camelCase accessToken，契约违约）→ JWT_SESSION_INVALID 且不写 storage", async () => {
+        // 模拟自定义 Transport 绕过 RestTransport.parseTokenResponse 直接返回原始 wire 对象（accessToken undefined）→ 守卫显式失败
         transport.loginByExternal = vi.fn(
           async (): Promise<ExternalLoginResult> =>
             ({ access_token: "x" } as unknown as ExternalLoginResult),
@@ -667,6 +667,24 @@ describe("DomainClientUser", () => {
         expect(user.isAuthenticated).toBe(false);
         const persisted = storage.getItem("test");
         expect(persisted).toBeNull();
+      });
+
+      it("(d2) 响应缺 accessToken（当归一后仍缺）→ JWT_SESSION_INVALID 且清会话（code-reviewer 重要-1）", async () => {
+        transport.loginByExternal = vi.fn(async () => ({ ...extLoginResult }));
+        transport.refreshToken = vi.fn(async () =>
+          ({ refreshToken: "rt2", tokenType: "Bearer", expiresIn: 3600 } as unknown as ExternalLoginResult));
+        const user = new DomainClientUser({ transport, storage, storageKey: "test" });
+        await user.loginByExternal("wechat_oauth", { code: "c1" });
+        expect(user.externalSession).not.toBeNull();
+
+        await expect(user.refreshJwt()).rejects.toMatchObject({
+          code: "JWT_SESSION_INVALID",
+        });
+
+        // 不得持久化损坏会话；走既有 catch 清会话分支
+        expect(user.externalSession).toBeNull();
+        expect(user.isAuthenticated).toBe(false);
+        expect(storage.getItem("test")).toBeNull();
       });
 
       it("(e) NETWORK_ERROR 失败 → externalSession 保留（S4 语义：瞬态失败不清会话）", async () => {

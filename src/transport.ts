@@ -180,7 +180,7 @@ export interface Transport {
   }): Promise<ExternalLoginResult>;
 
   /** V1.0.12: 外部 IdP 会话续期——`POST {base}{urlMap["refreshToken"] ?? "/api/auth/refresh"}`，
-   *  body `{ refreshToken }`（camelCase 显式契约）。仅 RestTransport 实现。 */
+   *  body `{ refresh_token }`（snake_case 单键——服务端 `RefreshRequest` `[JsonPropertyName]` 契约）。仅 RestTransport 实现。 */
   refreshToken?(input: {
     refreshToken: string;
     callOptions?: TkwfCallOptions;
@@ -222,9 +222,10 @@ export interface Transport {
 }
 
 /**
- * V1.0.12: 外部 IdP 登录结果——与服务端 AuthCenter `TokenResponse` wire 契约 1:1 映射（P2 下游纯消费）。
- * 服务端 wire 为 camelCase（record 无 [JsonPropertyName]，Results.Ok 默认 camelCase）：
- * `accessToken` / `refreshToken` / `tokenType` / `expiresIn`。严格 4 字段（不含 userName/displayName——
+ * V1.0.12: 外部 IdP 登录结果——与服务端 AuthCenter `TokenResponse` 逻辑 1:1 映射（P2 下游纯消费）。
+ * 服务端 wire 为 snake_case（`AuthCenter.Abstractions` `[JsonPropertyName]`：`access_token` / `refresh_token` /
+ * `token_type` / `expires_in`）；`RestTransport` 边界经 `parseTokenResponse` 归一为本接口 camelCase 4 字段
+ * （`accessToken` / `refreshToken` / `tokenType` / `expiresIn`）。严格 4 字段（不含 userName/displayName——
  * 服务端无此二字段，JWT claims 亦无显示名；消费方按需另调 profile API，N2）。
  */
 export interface ExternalLoginResult {

@@ -284,9 +284,13 @@ const ctxPayload = await guest.loginByContext("admin", "credential", {
 
 对接认证中心（`TKWF.Ext.AuthCenter`）`POST {prefix}/login/external/{channelType}` 端点族，
 支持微信静默认证（snsapi_base）/ 事件取 OpenId（ticket）等外部身份提供方登录。外部 IdP 登录
-产物是 **JWT 会话**（与服务端 `TokenResponse` wire 契约 1:1 映射：`accessToken`/`refreshToken`/
-`tokenType`/`expiresIn`，camelCase），与 GraphQL 登录的 `sessionKey` 会话**独立并存、互不隐式转换**
-（两形态至多一个激活；`restore()` 按字段存在性识别）。
+产物是 **JWT 会话**（认证中心 `TokenResponse` wire 为 snake_case：`access_token`/`refresh_token`/
+`token_type`/`expires_in`，SDK 在 `RestTransport` 边界归一为 `ExternalLoginResult` 的 camelCase
+4 字段 `accessToken`/`refreshToken`/`tokenType`/`expiresIn`；refresh 请求体单键 `refresh_token`），
+与 GraphQL 登录的 `sessionKey` 会话**独立并存、互不隐式转换**（两形态至多一个激活；`restore()` 按字段存在性识别）。
+> 边界：经通用 `execute`/`urlMap` 直连 AuthCenter 其他登录端点（`/login/sms`、`/login/password`）不在
+> 本归一化范围（它们不经 `ExternalLoginResult` 能力方法）。`onResponse` 钩子观察到的是服务端原始 wire
+> 响应体（snake_case），归一仅作用于能力方法返回值。
 
 ```typescript
 import { Tkwf, RestTransport, resolveOAuthCallback } from "@tkwf/tsclient";
@@ -791,7 +795,7 @@ interface Transport {
 | `UNKNOWN` | — | — | 未分类错误 |
 | `INVALID_ARGUMENT`（V1.0.12） | 400 | — | 外部 IdP 登录参数校验失败（channelType 空/缺 code，前置守卫或服务端透传） |
 | `EXTERNAL_LOGIN_FAILED`（V1.0.12） | — | — | 外部 IdP 登录传输失败（无 REST 通道/网络失败） |
-| `JWT_SESSION_INVALID`（V1.0.12） | 400 | — | JWT 会话无效（响应缺 accessToken / refresh 失效需重登） |
+| `JWT_SESSION_INVALID`（V1.0.12） | 400 | — | JWT 会话无效（响应缺 wire `access_token`（归一后缺 `accessToken`）/ refresh 失效需重登） |
 
 ---
 

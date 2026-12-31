@@ -667,9 +667,16 @@ describe("RestTransport", () => {
       tokenType: "Bearer",
       expiresIn: 3600,
     };
+    // V1.11.2 (BD-001): AuthCenter 现行 TokenResponse wire（单一 snake_case）
+    const loginWire = {
+      access_token: "at-123",
+      refresh_token: "rt-456",
+      token_type: "Bearer",
+      expires_in: 3600,
+    };
 
-    it("loginByExternal success: default path + POST + parameters body + 1:1 result", async () => {
-      const fetchMock = mockFetch(loginResult);
+    it("loginByExternal success: default path + POST + parameters body + snake wire normalized to camelCase 4 fields", async () => {
+      const fetchMock = mockFetch(loginWire);
       const transport = restTransport({ url: "http://localhost:5000" });
 
       const result = await transport.loginByExternal({
@@ -789,8 +796,8 @@ describe("RestTransport", () => {
       expect(fetch).not.toHaveBeenCalled();
     });
 
-    it("refreshToken success: POST default path + camelCase refreshToken body + 1:1 result", async () => {
-      const fetchMock = mockFetch(loginResult);
+    it("refreshToken success: POST default path + snake_case {refresh_token} body + snake wire normalized to 4 fields", async () => {
+      const fetchMock = mockFetch(loginWire);
       const transport = restTransport({ url: "http://localhost:5000" });
 
       const result = await transport.refreshToken({ refreshToken: "rt-456" });
@@ -799,7 +806,42 @@ describe("RestTransport", () => {
       expect(call[0]).toBe("http://localhost:5000/api/auth/refresh");
       expect(call[1]?.method).toBe("POST");
       const body = JSON.parse((call[1] as Record<string, unknown>).body as string);
-      expect(body).toEqual({ refreshToken: "rt-456" });
+      expect(body).toEqual({ refresh_token: "rt-456" });
+      // 单一 snake_case 键（不双发 camelCase 别名——AuthCenter「唯一 wire 契约」）
+      expect(Object.keys(body)).toEqual(["refresh_token"]);
+      expect(result).toEqual(loginResult);
+    });
+
+    it("TokenResponse 归一：snake_case 缺失 access_token → 不抛错，accessToken undefined（由领域层 refreshJwt/loginByExternal 守卫拒绝）", async () => {
+      mockFetch({ refresh_token: "rt-2", token_type: "Bearer", expires_in: 60 });
+      const transport = restTransport({ url: "http://localhost:5000" });
+
+      const result = await transport.refreshToken({ refreshToken: "rt-old" });
+
+      expect(result.accessToken).toBeUndefined();
+      expect(result.refreshToken).toBe("rt-2");
+    });
+
+    it("TokenResponse 归一：非对象响应体（null）→ 不抛错，四字段 undefined（形状归一）", async () => {
+      mockFetch(null);
+      const transport = restTransport({ url: "http://localhost:5000" });
+
+      const result = await transport.refreshToken({ refreshToken: "rt-old" });
+
+      expect(result).toEqual({
+        accessToken: undefined,
+        refreshToken: undefined,
+        tokenType: undefined,
+        expiresIn: undefined,
+      });
+    });
+
+    it("TokenResponse 归一：旧版 camelCase 响应兜底仍可解析（补丁兼容过渡）", async () => {
+      mockFetch(loginResult);
+      const transport = restTransport({ url: "http://localhost:5000" });
+
+      const result = await transport.refreshToken({ refreshToken: "rt-456" });
+
       expect(result).toEqual(loginResult);
     });
 
@@ -935,9 +977,12 @@ describe("RestTransport", () => {
     const loginResult = {
       accessToken: "at1", refreshToken: "rt1", tokenType: "Bearer", expiresIn: 7200,
     };
+    const loginWire = {
+      access_token: "at1", refresh_token: "rt1", token_type: "Bearer", expires_in: 7200,
+    };
 
-    it("loginByTicket：默认 URL /api/auth/login/ticket + body {ticket, channel_id}（snake_case wire）", async () => {
-      const fetchMock = mockFetch(loginResult);
+    it("loginByTicket：默认 URL /api/auth/login/ticket + body {ticket, channel_id}（snake_case wire）+ snake TokenResponse 归一", async () => {
+      const fetchMock = mockFetch(loginWire);
       const transport = restTransport({ url: "http://localhost:5000" });
 
       const result = await transport.loginByTicket({ ticket: "t-1", channelId: "wechat_event" });
@@ -950,18 +995,19 @@ describe("RestTransport", () => {
       expect(result).toEqual(loginResult);
     });
 
-    it("loginByTicket：urlMap 覆盖 + channelId 缺省不传键", async () => {
+    it("loginByTicket：urlMap 覆盖 + channelId 缺省不传键（camelCase 旧响应兜底）", async () => {
       const fetchMock = mockFetch(loginResult);
       const transport = restTransport({
         url: "http://localhost:5000",
         urlMap: { loginByTicket: "/m/123/api/auth/sms/../auth/login/ticket" },
       });
 
-      await transport.loginByTicket({ ticket: "t-1" });
+      const result = await transport.loginByTicket({ ticket: "t-1" });
 
       const call = fetchMock.mock.calls[0];
       expect(call[0]).toBe("http://localhost:5000/m/123/api/auth/sms/../auth/login/ticket");
       expect(JSON.parse((call[1] as Record<string, unknown>).body as string)).toEqual({ ticket: "t-1" });
+      expect(result).toEqual(loginResult);
     });
 
     it("loginByTicket 空 ticket → INVALID_ARGUMENT（守卫不送服务端）", async () => {
@@ -995,8 +1041,8 @@ describe("RestTransport", () => {
       await expect(transport.redeemTicket({ ticket: "t-1" })).rejects.toMatchObject({ code: "ACCOUNT_FROZEN" });
     });
 
-    it("exchangeTicket：默认 URL /api/auth/ticket/exchange + body snake_case {ticket, code_verifier, app_id, state}", async () => {
-      const fetchMock = mockFetch(loginResult);
+    it("exchangeTicket：默认 URL /api/auth/ticket/exchange + body snake_case {ticket, code_verifier, app_id, state} + snake TokenResponse 归一", async () => {
+      const fetchMock = mockFetch(loginWire);
       const transport = restTransport({ url: "http://localhost:5000" });
 
       const result = await transport.exchangeTicket({
@@ -1012,7 +1058,7 @@ describe("RestTransport", () => {
     });
 
     it("exchangeTicket：state 缺省不传键；缺 verifier/ticket/appId → INVALID_ARGUMENT", async () => {
-      const fetchMock = mockFetch(loginResult);
+      const fetchMock = mockFetch(loginWire);
       const transport = restTransport({ url: "http://localhost:5000" });
 
       await transport.exchangeTicket({ ticket: "t-1", codeVerifier: "v-43", appId: "app-1" });

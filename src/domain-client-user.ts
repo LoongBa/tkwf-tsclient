@@ -520,7 +520,7 @@ export class DomainClientUser {
   private applyExternalSession(result: ExternalLoginResult, operation: string): void {
     if (!result.accessToken) {
       throw new DomainClientError(
-        `${operation} response is missing 'accessToken' (server TokenResponse wire is camelCase).`,
+        `${operation} response is missing 'accessToken' (server TokenResponse wire 'access_token' normalized by RestTransport).`,
         "JWT_SESSION_INVALID",
       );
     }
@@ -580,10 +580,10 @@ export class DomainClientUser {
       ...(callOptions !== undefined ? { callOptions } : {}),
     });
 
-    // 守卫：wire 契约缺 AccessToken（含 casing 错误——服务端返 snake_case 时 accessToken undefined）→ 显式错误
+    // 守卫：wire 契约缺 accessToken（RestTransport 已把 TokenResponse snake_case 归一为 camelCase）→ 显式错误
     if (!result.accessToken) {
       throw new DomainClientError(
-        "External IdP login response is missing 'accessToken' (server TokenResponse wire is camelCase).",
+        "External IdP login response is missing 'accessToken' (server TokenResponse wire 'access_token' normalized by RestTransport).",
         "JWT_SESSION_INVALID",
       );
     }
@@ -632,6 +632,15 @@ export class DomainClientUser {
         refreshToken: this.externalSession.refreshToken,
         ...(callOptions !== undefined ? { callOptions } : {}),
       });
+
+      // 守卫：refresh 响应缺 accessToken（RestTransport 已把 TokenResponse snake_case 归一为 camelCase）
+      // → JWT_SESSION_INVALID，由下方 catch 统一清会话 + persist（防持久化损坏会话）
+      if (!result.accessToken) {
+        throw new DomainClientError(
+          "External session refresh response is missing 'accessToken' (server TokenResponse wire 'access_token' normalized by RestTransport).",
+          "JWT_SESSION_INVALID",
+        );
+      }
 
       // 成功 → 更新会话（refresh rotation：新 token 对 + 新 expiresAt）
       this.externalSession = {
